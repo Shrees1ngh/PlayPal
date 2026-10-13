@@ -10,7 +10,7 @@ import fs from 'fs';
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS_PER_ROOM = 6;
-const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw']);
+const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz']);
 
 const app = express();
 app.use(cors());
@@ -377,6 +377,13 @@ io.on('connection', (socket) => {
       validatedPayload = {
         type: 'DRAW_GUESS',
         guess: inputData.guess.trim().slice(0, 40)
+      };
+    } else if (type === 'QUIZ_ANSWER') {
+      const optIdx = Number(inputData.optionIndex);
+      if (isNaN(optIdx) || optIdx < 0 || optIdx > 3) return;
+      validatedPayload = {
+        type: 'QUIZ_ANSWER',
+        optionIndex: optIdx
       };
     } else {
       return; // Ignore unrecognized input types
