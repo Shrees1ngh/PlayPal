@@ -1,0 +1,494 @@
+import express from 'express';
+import { createServer } from 'http';
+import { Server } from 'socket.io';
+import cors from 'cors';
+import os from 'os';
+import crypto from 'crypto';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+
+const PORT = process.env.PORT || 3001;
+const MAX_PLAYERS_PER_ROOM = 6;
+const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw']);
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST']
+  }
+});
+
+// Helper to retrieve primary LAN IPv4 address safely
+function getLanIp() {
+  const interfaces = os.networkInterfaces();
+  const candidates = [];
+  
+  for (const name of Object.keys(interfaces)) {
+    // Exclude virtual/docker/WSL adapters if possible
+    if (/virtual|vethernet|docker|wsl/i.test(name)) continue;
+
+    for (const iface of interfaces[name] || []) {
+      if (iface.family === 'IPv4' && !iface.internal) {
+        const isWiFiOrEthernet = /wi-?fi|ethernet|en\d|wlan/i.test(name);
+        candidates.push({ ip: iface.address, priority: isWiFiOrEthernet ? 1 : 2 });
+      }
+    }
+  }
+  
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates.length > 0 ? candidates[0].ip : 'localhost';
+}
+
+// In-memory room storage
+const rooms = new Map(); // roomCode -> RoomObject
+const socketToRoom = new Map(); // socketId -> roomCode
+const socketToMeta = new Map(); // socketId -> { role, sessionId, playerIndex }
+
+// Rate limiting map: socketId -> { lastReset, count }
+const rateLimits = new Map();
+function isRateLimited(socketId, maxPerSec = 75) {
+  const now = Date.now();
+  let record = rateLimits.get(socketId);
+  if (!record || now - record.lastReset > 1000) {
+    record = { lastReset: now, count: 1 };
+    rateLimits.set(socketId, record);
+    return false;
+  }
+  record.count += 1;
+  return record.count > maxPerSec;
+}
+
+// Vibrant player palette
+const PLAYER_CONFIGS = [
+  { color: '#FF0055', bg: 'rgba(255, 0, 85, 0.15)', name: 'Red Rocket', avatar: '🚀' },
+  { color: '#00F0FF', bg: 'rgba(0, 240, 255, 0.15)', name: 'Cyber Blue', avatar: '⚡' },
+  { color: '#00FF66', bg: 'rgba(0, 255, 102, 0.15)', name: 'Neon Lime', avatar: '🦖' },
+  { color: '#FFE600', bg: 'rgba(255, 230, 0, 0.15)', name: 'Solar Flash', avatar: '👑' },
+  { color: '#B5179E', bg: 'rgba(181, 23, 158, 0.15)', name: 'Hyper Violet', avatar: '🔮' },
+  { color: '#FF7700', bg: 'rgba(255, 119, 0, 0.15)', name: 'Blaze Tiger', avatar: '🐯' },
+];
+
+function generateRoomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(4);
+  let code = '';
+  for (let i = 0; i < 4; i++) {
+    code += chars[bytes[i] % chars.length];
+  }
+  if (rooms.has(code)) return generateRoomCode();
+  return code;
+}
+
+// Helper to return public player DTO without leaking socketId or private tokens
+function toPublicPlayer(p) {
+  return {
+    id: p.id,
+    playerIndex: p.playerIndex,
+    name: p.name,
+    color: p.color,
+    bg: p.bg,
+    avatar: p.avatar,
+    connected: p.connected
+  };
+}
+
+// Config endpoint for client
+app.get('/api/config', (req, res) => {
+  res.json({
+    lanIp: getLanIp(),
+    serverPort: PORT,
+    clientPort: 5173
+  });
+});
+
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', activeRooms: rooms.size });
+});
+
+io.on('connection', (socket) => {
+  // --- HOST HANDLERS ---
+  
+  // Create or Reclaim existing host room
+  socket.on('room:create', ({ hostToken, roomCode: requestedCode } = {}, callback) => {
+    // Check if host is re-claiming an existing room during refresh or reconnect
+    if (requestedCode && hostToken && rooms.has(requestedCode)) {
+      const existingRoom = rooms.get(requestedCode);
+      if (existingRoom.hostToken === hostToken) {
+        // Clear any scheduled room destruction timer
+        if (existingRoom.destroyTimeout) {
+          clearTimeout(existingRoom.destroyTimeout);
+          existingRoom.destroyTimeout = null;
+        }
+
+        existingRoom.hostSocketId = socket.id;
+        socketToRoom.set(socket.id, requestedCode);
+        socketToMeta.set(socket.id, { role: 'host' });
+        socket.join(requestedCode);
+
+        console.log(`[HOST RECLAIMED] Room ${requestedCode} re-linked to socket ${socket.id}`);
+
+        if (typeof callback === 'function') {
+          callback({
+            success: true,
+            roomCode: requestedCode,
+            hostToken: existingRoom.hostToken,
+            lanIp: getLanIp(),
+            activeGame: existingRoom.activeGame,
+            players: Array.from(existingRoom.players.values()).map(toPublicPlayer)
+          });
+        }
+        return;
+      }
+    }
+
+    // Otherwise create brand new room
+    const roomCode = generateRoomCode();
+    const newHostToken = crypto.randomUUID();
+    const lanIp = getLanIp();
+
+    const newRoom = {
+      code: roomCode,
+      hostToken: newHostToken,
+      hostSocketId: socket.id,
+      createdAt: Date.now(),
+      activeGame: 'lobby',
+      destroyTimeout: null,
+      players: new Map() // sessionId -> PlayerObj
+    };
+
+    rooms.set(roomCode, newRoom);
+    socketToRoom.set(socket.id, roomCode);
+    socketToMeta.set(socket.id, { role: 'host' });
+    socket.join(roomCode);
+
+    console.log(`[ROOM CREATED] Code: ${roomCode} | Host: ${socket.id} | LAN IP: ${lanIp}`);
+
+    if (typeof callback === 'function') {
+      callback({
+        success: true,
+        roomCode,
+        hostToken: newHostToken,
+        lanIp,
+        activeGame: newRoom.activeGame,
+        players: []
+      });
+    }
+  });
+
+  socket.on('room:set_game', ({ gameId }) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (!room || room.hostSocketId !== socket.id) return;
+
+    // Validate gameId against whitelist
+    if (!ALLOWED_GAMES.has(gameId)) {
+      console.warn(`[REJECTED] Invalid gameId: ${gameId}`);
+      return;
+    }
+
+    room.activeGame = gameId;
+    console.log(`[GAME SWITCH] Room ${roomCode} set to ${gameId}`);
+    
+    // Broadcast to all controllers in room
+    io.to(roomCode).emit('game:changed', { gameId });
+  });
+
+  socket.on('game:event', (payload) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (!room || room.hostSocketId !== socket.id || !payload || typeof payload !== 'object') return;
+
+    // If targeted to a specific player (e.g. TANK_HIT or TANK_POWERUP)
+    if (payload.targetPlayerId) {
+      const targetPlayer = room.players.get(payload.targetPlayerId);
+      if (targetPlayer && targetPlayer.socketId) {
+        io.to(targetPlayer.socketId).emit('game:event', payload);
+        return;
+      }
+    }
+
+    // Otherwise broadcast to entire room
+    io.to(roomCode).emit('game:event', payload);
+  });
+
+  socket.on('room:kick_player', ({ targetPlayerId }) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (!room || room.hostSocketId !== socket.id) return;
+
+    const player = room.players.get(targetPlayerId);
+    if (!player) return;
+
+    if (player.socketId) {
+      io.to(player.socketId).emit('room:kicked', { message: 'You were kicked from the room by the host.' });
+    }
+
+    room.players.delete(targetPlayerId);
+    console.log(`[PLAYER KICKED] ${player.name} from Room ${roomCode}`);
+
+    const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
+    io.to(room.hostSocketId).emit('room:players_updated', {
+      players: publicPlayerList,
+      event: 'kick',
+    });
+  });
+
+  // --- CONTROLLER HANDLERS ---
+
+  socket.on('room:join', ({ roomCode, sessionToken, name, avatar }, callback) => {
+    const cleanCode = typeof roomCode === 'string' ? roomCode.toUpperCase().trim() : '';
+    const room = rooms.get(cleanCode);
+
+    if (!room) {
+      if (typeof callback === 'function') {
+        callback({ success: false, error: 'Room not found. Check the code on the laptop screen.' });
+      }
+      return;
+    }
+
+    // 1. Reconnecting existing player with valid session token
+    let player = sessionToken ? room.players.get(sessionToken) : null;
+
+    if (player) {
+      player.socketId = socket.id;
+      player.connected = true;
+      if (name && typeof name === 'string' && name.trim()) {
+        player.name = name.trim().slice(0, 15);
+      }
+      if (avatar && typeof avatar === 'string') {
+        player.avatar = avatar.slice(0, 4);
+      }
+      console.log(`[PLAYER RECONNECTED] ${player.name} (P${player.playerIndex}) -> Room ${cleanCode}`);
+    } else {
+      // 2. New player joining - enforce room capacity
+      const activeCount = Array.from(room.players.values()).filter(p => p.connected).length;
+      if (activeCount >= MAX_PLAYERS_PER_ROOM) {
+        if (typeof callback === 'function') {
+          callback({ success: false, error: `Room is full (max ${MAX_PLAYERS_PER_ROOM} players).` });
+        }
+        return;
+      }
+
+      // Generate secure server-owned session token
+      const newSessionToken = crypto.randomUUID();
+      const playerIndex = room.players.size + 1;
+      const config = PLAYER_CONFIGS[(playerIndex - 1) % PLAYER_CONFIGS.length];
+      const sanitizedName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 15) : `Player ${playerIndex}`;
+      const chosenAvatar = typeof avatar === 'string' && avatar.trim() ? avatar.slice(0, 4) : config.avatar;
+
+      player = {
+        id: newSessionToken,
+        socketId: socket.id,
+        playerIndex,
+        name: sanitizedName,
+        color: config.color,
+        bg: config.bg,
+        avatar: chosenAvatar,
+        connected: true,
+        joinedAt: Date.now()
+      };
+
+      room.players.set(newSessionToken, player);
+      console.log(`[PLAYER JOINED] ${player.name} (P${playerIndex}) -> Room ${cleanCode}`);
+    }
+
+    socketToRoom.set(socket.id, cleanCode);
+    socketToMeta.set(socket.id, { role: 'player', sessionId: player.id, playerIndex: player.playerIndex });
+    socket.join(cleanCode);
+
+    // Notify host screen with sanitized public player DTOs
+    const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
+    io.to(room.hostSocketId).emit('room:players_updated', {
+      players: publicPlayerList,
+      event: 'join',
+      targetPlayer: toPublicPlayer(player)
+    });
+
+    if (typeof callback === 'function') {
+      callback({
+        success: true,
+        roomCode: cleanCode,
+        sessionToken: player.id,
+        player: toPublicPlayer(player),
+        activeGame: room.activeGame
+      });
+    }
+  });
+
+  // Low latency controller input forwarder with strict rate limiting & bounds validation
+  socket.on('controller:input', (inputData) => {
+    if (isRateLimited(socket.id, 75)) return; // Drop excessive spam
+
+    const meta = socketToMeta.get(socket.id);
+    if (!meta || meta.role !== 'player' || !inputData || typeof inputData !== 'object') return;
+
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (!room) return;
+
+    const type = inputData.type;
+    let validatedPayload = {};
+
+    if (type === 'JOYSTICK') {
+      // Enforce numeric bounds [-1.0, 1.0]
+      const rawX = Number(inputData.x);
+      const rawY = Number(inputData.y);
+      if (isNaN(rawX) || isNaN(rawY)) return;
+
+      validatedPayload = {
+        type: 'JOYSTICK',
+        x: Math.max(-1, Math.min(1, rawX)),
+        y: Math.max(-1, Math.min(1, rawY))
+      };
+    } else if (type === 'BTN_DOWN' || type === 'BTN_UP') {
+      if (typeof inputData.btn !== 'string') return;
+      validatedPayload = {
+        type,
+        btn: inputData.btn.slice(0, 10)
+      };
+    } else if (type === 'REACTION_TAP') {
+      validatedPayload = {
+        type: 'REACTION_TAP',
+        clientTapTime: Number(inputData.clientTapTime) || Date.now()
+      };
+    } else if (type === 'DRAW_STROKE') {
+      if (!inputData.stroke || typeof inputData.stroke !== 'object') return;
+      validatedPayload = {
+        type: 'DRAW_STROKE',
+        stroke: {
+          x0: Math.max(0, Math.min(1, Number(inputData.stroke.x0) || 0)),
+          y0: Math.max(0, Math.min(1, Number(inputData.stroke.y0) || 0)),
+          x1: Math.max(0, Math.min(1, Number(inputData.stroke.x1) || 0)),
+          y1: Math.max(0, Math.min(1, Number(inputData.stroke.y1) || 0)),
+          color: typeof inputData.stroke.color === 'string' ? inputData.stroke.color.slice(0, 20) : '#00F0FF',
+          size: Math.max(2, Math.min(40, Number(inputData.stroke.size) || 6)),
+        }
+      };
+    } else if (type === 'DRAW_CLEAR') {
+      validatedPayload = { type: 'DRAW_CLEAR' };
+    } else if (type === 'DRAW_GUESS') {
+      if (typeof inputData.guess !== 'string') return;
+      validatedPayload = {
+        type: 'DRAW_GUESS',
+        guess: inputData.guess.trim().slice(0, 40)
+      };
+    } else {
+      return; // Ignore unrecognized input types
+    }
+
+    // Attach verified server-side identity
+    const verifiedEvent = {
+      ...validatedPayload,
+      playerId: meta.sessionId,
+      playerIndex: meta.playerIndex,
+      serverTimestamp: Date.now()
+    };
+
+    io.to(room.hostSocketId).emit('controller:input', verifiedEvent);
+  });
+
+  // Ping / latency measurement (rate limited)
+  socket.on('ping:measure', (data, callback) => {
+    if (isRateLimited(socket.id, 10)) return;
+    if (typeof callback === 'function') {
+      callback({ clientTime: data?.clientTime, serverTime: Date.now() });
+    }
+  });
+
+  // --- DISCONNECTION HANDLING ---
+
+  socket.on('disconnect', () => {
+    rateLimits.delete(socket.id);
+    const meta = socketToMeta.get(socket.id);
+    const roomCode = socketToRoom.get(socket.id);
+
+    if (!roomCode || !rooms.has(roomCode)) {
+      socketToRoom.delete(socket.id);
+      socketToMeta.delete(socket.id);
+      return;
+    }
+
+    const room = rooms.get(roomCode);
+
+    if (meta?.role === 'host') {
+      console.log(`[HOST DISCONNECTED] Room ${roomCode} entered 90s grace period.`);
+      io.to(roomCode).emit('room:host_disconnected', { message: 'Host disconnected. Waiting for reconnect...' });
+
+      // Clean up room after 90 seconds if host doesn't re-link
+      if (room.destroyTimeout) clearTimeout(room.destroyTimeout);
+      room.destroyTimeout = setTimeout(() => {
+        if (rooms.get(roomCode)?.hostSocketId === socket.id) {
+          rooms.delete(roomCode);
+          console.log(`[ROOM DELETED] Cleaned up inactive room ${roomCode}`);
+        }
+      }, 90000);
+
+    } else if (meta?.role === 'player') {
+      const player = room.players.get(meta.sessionId);
+      if (player && player.socketId === socket.id) {
+        player.connected = false;
+        console.log(`[PLAYER DISCONNECTED] ${player.name} (P${player.playerIndex}) from Room ${roomCode}`);
+
+        // Wipe any stale held buttons or movement on host
+        io.to(room.hostSocketId).emit('controller:input', {
+          type: 'JOYSTICK',
+          x: 0,
+          y: 0,
+          playerId: player.id,
+          playerIndex: player.playerIndex
+        });
+        io.to(room.hostSocketId).emit('controller:input', {
+          type: 'BTN_UP',
+          btn: 'A',
+          playerId: player.id,
+          playerIndex: player.playerIndex
+        });
+        io.to(room.hostSocketId).emit('controller:input', {
+          type: 'BTN_UP',
+          btn: 'B',
+          playerId: player.id,
+          playerIndex: player.playerIndex
+        });
+
+        // Broadcast updated roster to host
+        const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
+        io.to(room.hostSocketId).emit('room:players_updated', {
+          players: publicPlayerList,
+          event: 'leave',
+          targetPlayer: toPublicPlayer(player)
+        });
+      }
+    }
+
+    socketToRoom.delete(socket.id);
+    socketToMeta.delete(socket.id);
+  });
+});
+
+// Serve built React client in production if client/dist exists
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const distPath = path.resolve(__dirname, '../../client/dist');
+
+if (fs.existsSync(distPath)) {
+  app.use(express.static(distPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
+    res.sendFile(path.join(distPath, 'index.html'));
+  });
+}
+
+httpServer.listen(PORT, '0.0.0.0', () => {
+  const lanIp = getLanIp();
+  console.log(`\n======================================================`);
+  console.log(`🚀 PlayPal Server running at http://localhost:${PORT}`);
+  console.log(`📡 Local Network (LAN): http://${lanIp}:${PORT}`);
+  console.log(`📱 Connect phones to http://${lanIp}:5173/controller`);
+  console.log(`======================================================\n`);
+});

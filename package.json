@@ -1,0 +1,16 @@
+{
+  "name": "playpal",
+  "version": "1.0.0",
+  "description": "PlayPal - Real-Time Party Gaming Platform (Laptop Display + Phone Controllers)",
+  "scripts": {
+    "build": "npm run build --prefix client",
+    "start": "node server/src/index.js",
+    "dev": "concurrently -n \"SERVER,CLIENT\" -c \"magenta,cyan\" \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "install:all": "npm install && npm install --prefix server && npm install --prefix client",
+    "server": "npm run dev --prefix server",
+    "client": "npm run dev --prefix client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
