@@ -18,6 +18,12 @@ export default function ReactionGame({ players, socket, onBackToLobby, onGameWin
   const waitingTimeoutRef = useRef(null);
   const countdownIntervalRef = useRef(null);
   const nextRoundTimeoutRef = useRef(null);
+  const playersRef = useRef(players);
+  playersRef.current = players;
+  const scoresRef = useRef(scores);
+  scoresRef.current = scores;
+  const roundRef = useRef(round);
+  roundRef.current = round;
 
   // Sync ref with React state
   useEffect(() => {
@@ -53,7 +59,7 @@ export default function ReactionGame({ players, socket, onBackToLobby, onGameWin
       if (type !== 'BTN_DOWN' && type !== 'REACTION_TAP') return;
 
       const currentState = gameStateRef.current;
-      const player = players.find((p) => p.id === playerId);
+      const player = playersRef.current.find((p) => p.id === playerId);
       const playerName = player ? player.name : `Player ${playerIndex}`;
 
       if (currentState === 'WAITING') {
@@ -129,30 +135,29 @@ export default function ReactionGame({ players, socket, onBackToLobby, onGameWin
 
     socket.on('controller:input', handleInput);
     return () => socket.off('controller:input', handleInput);
-  }, [players, socket]);
+  }, [socket]);
 
   const scheduleNextRound = () => {
     clearTimeout(nextRoundTimeoutRef.current);
     nextRoundTimeoutRef.current = setTimeout(() => {
-      setRound((prevRound) => {
-        if (prevRound < maxRounds) {
-          const nextR = prevRound + 1;
-          startRound();
-          return nextR;
-        } else {
-          setGameState('MATCH_OVER');
-          sfx.victory();
-          try {
-            confetti({ particleCount: 200, spread: 120 });
-          } catch (e) {}
+      const currentR = roundRef.current;
+      if (currentR < maxRounds) {
+        setRound(currentR + 1);
+        startRound();
+      } else {
+        setGameState('MATCH_OVER');
+        sfx.victory();
+        try {
+          confetti({ particleCount: 200, spread: 120 });
+        } catch (e) {}
 
-          const sorted = [...players].sort((a, b) => (scores[b.id] || 0) - (scores[a.id] || 0));
-          if (sorted.length > 0 && onGameWin) {
-            onGameWin({ winnerId: sorted[0].id, winnerName: sorted[0].name });
-          }
-          return prevRound;
+        const currentPlayers = playersRef.current;
+        const currentScores = scoresRef.current;
+        const sorted = [...currentPlayers].sort((a, b) => (currentScores[b.id] || 0) - (currentScores[a.id] || 0));
+        if (sorted.length > 0 && onGameWin) {
+          onGameWin({ winnerId: sorted[0].id, winnerName: sorted[0].name });
         }
-      });
+      }
     }, 3200);
   };
 
@@ -209,9 +214,16 @@ export default function ReactionGame({ players, socket, onBackToLobby, onGameWin
     setRound(1);
     setRoundResult(null);
     const initialScores = {};
-    players.forEach((p) => (initialScores[p.id] = 0));
+    playersRef.current.forEach((p) => (initialScores[p.id] = 0));
     setScores(initialScores);
     startRound();
+  };
+
+  const handleBackToLobby = () => {
+    clearTimeout(waitingTimeoutRef.current);
+    clearInterval(countdownIntervalRef.current);
+    clearTimeout(nextRoundTimeoutRef.current);
+    onBackToLobby();
   };
 
   // Sorted leaderboard
@@ -221,7 +233,7 @@ export default function ReactionGame({ players, socket, onBackToLobby, onGameWin
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 16 }}>
       {/* Top Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <button className="arcade-btn arcade-btn-secondary" onClick={onBackToLobby} style={{ padding: '8px 18px', fontSize: '0.95rem' }}>
+        <button className="arcade-btn arcade-btn-secondary" onClick={handleBackToLobby} style={{ padding: '8px 18px', fontSize: '0.95rem' }}>
           <ArrowLeft size={18} /> Back to Lobby
         </button>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>

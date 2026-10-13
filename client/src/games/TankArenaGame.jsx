@@ -181,6 +181,15 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
       { x: 110, y: 490, angle: -Math.PI / 4 },
     ];
 
+    // Prune tanks for players permanently removed / kicked from room
+    const activePlayerIds = new Set(players.map((p) => p.id));
+    Object.keys(engine.tanks).forEach((id) => {
+      if (!activePlayerIds.has(id)) {
+        delete engine.tanks[id];
+        delete inputsRef.current[id];
+      }
+    });
+
     players.forEach((p, idx) => {
       if (!engine.tanks[p.id]) {
         // Add new tank entity dynamically
@@ -210,7 +219,13 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
         // Update connection & info without resetting position
         engine.tanks[p.id].name = p.name;
         engine.tanks[p.id].color = p.color;
+        const wasConnected = engine.tanks[p.id].connected;
         engine.tanks[p.id].connected = p.connected !== false;
+
+        // Immediately zero out held controls if player dropped connection
+        if (wasConnected && p.connected === false && inputsRef.current[p.id]) {
+          inputsRef.current[p.id] = { x: 0, y: 0, shoot: false, boost: false };
+        }
       }
     });
   }, [players]);
@@ -689,9 +704,9 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
 
       // 8. CHECK FOR ROUND END
       const remainingAlive = Object.values(engine.tanks).filter((t) => t.alive && t.connected);
-      const totalConnected = Object.values(engine.tanks).filter((t) => t.connected).length;
+      const totalTanks = Object.values(engine.tanks).length;
 
-      if (totalConnected >= 2 && remainingAlive.length <= 1 && engine.roundActive) {
+      if (totalTanks >= 2 && remainingAlive.length <= 1 && engine.roundActive) {
         engine.roundActive = false;
         const winner = remainingAlive[0] || null;
 

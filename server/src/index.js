@@ -10,7 +10,7 @@ import fs from 'fs';
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS_PER_ROOM = 6;
-const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz']);
+const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz', 'pong']);
 
 const app = express();
 app.use(cors());
@@ -194,14 +194,20 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('room:set_game', ({ gameId }) => {
+  socket.on('room:set_game', ({ gameId }, callback) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (!room || room.hostSocketId !== socket.id) return;
+    console.log(`[DEBUG room:set_game] socketId: ${socket.id}, roomCode: ${roomCode}, roomFound: ${!!room}, hostSocket: ${room?.hostSocketId}, gameId: ${gameId}`);
+    if (!room || room.hostSocketId !== socket.id) {
+      console.log(`[DEBUG room:set_game REJECTED] room mismatch or not host`);
+      if (typeof callback === 'function') callback({ success: false, error: 'Not host or room not found' });
+      return;
+    }
 
     // Validate gameId against whitelist
     if (!ALLOWED_GAMES.has(gameId)) {
       console.warn(`[REJECTED] Invalid gameId: ${gameId}`);
+      if (typeof callback === 'function') callback({ success: false, error: 'Invalid gameId' });
       return;
     }
 
@@ -210,6 +216,7 @@ io.on('connection', (socket) => {
     
     // Broadcast to all controllers in room
     io.to(roomCode).emit('game:changed', { gameId });
+    if (typeof callback === 'function') callback({ success: true, activeGame: gameId });
   });
 
   socket.on('game:event', (payload) => {
@@ -240,6 +247,12 @@ io.on('connection', (socket) => {
 
     if (player.socketId) {
       io.to(player.socketId).emit('room:kicked', { message: 'You were kicked from the room by the host.' });
+      const kickedSocket = io.sockets.sockets.get(player.socketId);
+      if (kickedSocket) {
+        kickedSocket.leave(roomCode);
+      }
+      socketToRoom.delete(player.socketId);
+      socketToMeta.delete(player.socketId);
     }
 
     room.players.delete(targetPlayerId);
@@ -290,7 +303,13 @@ io.on('connection', (socket) => {
 
       // Generate secure server-owned session token
       const newSessionToken = crypto.randomUUID();
-      const playerIndex = room.players.size + 1;
+
+      // Allocate lowest available positive index not taken by any active or stored player
+      const existingIndices = new Set(Array.from(room.players.values()).map((p) => p.playerIndex));
+      let playerIndex = 1;
+      while (existingIndices.has(playerIndex)) {
+        playerIndex++;
+      }
       const config = PLAYER_CONFIGS[(playerIndex - 1) % PLAYER_CONFIGS.length];
       const sanitizedName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 15) : `Player ${playerIndex}`;
       const chosenAvatar = typeof avatar === 'string' && avatar.trim() ? avatar.slice(0, 4) : config.avatar;
@@ -345,6 +364,10 @@ io.on('connection', (socket) => {
     const room = rooms.get(roomCode);
     if (!room) return;
 
+    // Verify player is an active member of this room
+    const player = room.players.get(meta.sessionId);
+    if (!player || !player.connected) return;
+
     const type = inputData.type;
     let validatedPayload = {};
 
@@ -397,6 +420,13 @@ io.on('connection', (socket) => {
       validatedPayload = {
         type: 'QUIZ_ANSWER',
         optionIndex: optIdx
+      };
+    } else if (type === 'PADDLE_MOVE') {
+      const rawY = Number(inputData.y);
+      if (isNaN(rawY)) return;
+      validatedPayload = {
+        type: 'PADDLE_MOVE',
+        y: Math.max(0, Math.min(1, rawY))
       };
     } else {
       return; // Ignore unrecognized input types

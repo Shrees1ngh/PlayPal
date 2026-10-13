@@ -75,9 +75,14 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
 
   const questionStartTimeRef = useRef(Date.now());
   const timerRef = useRef(null);
+  const initializedRef = useRef(false);
+  const timeUpLockRef = useRef(false);
 
-  // Initialize randomized questions & scores on start
+  // Initialize randomized questions once on mount
   useEffect(() => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+
     const shuffled = [...TRIVIA_BANK].sort(() => 0.5 - Math.random()).slice(0, 5);
     setMatchQuestions(shuffled);
 
@@ -94,6 +99,7 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
     setTimeLeft(QUESTION_DURATION);
     setPlayerAnswers({});
     questionStartTimeRef.current = Date.now();
+    timeUpLockRef.current = false;
 
     // Broadcast first question to phone controllers
     socket.emit('game:event', {
@@ -101,7 +107,25 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
       questionNumber: 1,
       totalQuestions: 5,
     });
-  }, [players, socket]);
+  }, [socket]);
+
+  // Preserve player scores without restarting quiz when players join/disconnect
+  useEffect(() => {
+    setScores((prev) => {
+      const updated = { ...prev };
+      players.forEach((p) => {
+        if (updated[p.id] === undefined) updated[p.id] = 0;
+      });
+      return updated;
+    });
+    setStreaks((prev) => {
+      const updated = { ...prev };
+      players.forEach((p) => {
+        if (updated[p.id] === undefined) updated[p.id] = 0;
+      });
+      return updated;
+    });
+  }, [players]);
 
   // Listen for controller answers
   useEffect(() => {
@@ -158,6 +182,8 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
   }, [playerAnswers, players, phase, matchQuestions]);
 
   const handleTimeUp = () => {
+    if (timeUpLockRef.current) return;
+    timeUpLockRef.current = true;
     setPhase('REVEAL');
     const currentQ = matchQuestions[currentQIndex];
     if (!currentQ) return;
@@ -206,7 +232,9 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
 
   const handleNextQuestion = () => {
     if (currentQIndex + 1 < matchQuestions.length) {
-      setCurrentQIndex((prev) => prev + 1);
+      timeUpLockRef.current = false;
+      const nextIdx = currentQIndex + 1;
+      setCurrentQIndex(nextIdx);
       setPhase('QUESTION');
       setTimeLeft(QUESTION_DURATION);
       setPlayerAnswers({});
@@ -214,7 +242,7 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
 
       socket.emit('game:event', {
         type: 'QUIZ_QUESTION_START',
-        questionNumber: currentQIndex + 2,
+        questionNumber: nextIdx + 1,
         totalQuestions: matchQuestions.length,
       });
     } else {
@@ -238,6 +266,7 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
   };
 
   const handleRestartMatch = () => {
+    timeUpLockRef.current = false;
     const shuffled = [...TRIVIA_BANK].sort(() => 0.5 - Math.random()).slice(0, 5);
     setMatchQuestions(shuffled);
     const initScores = {};

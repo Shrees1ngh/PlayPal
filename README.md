@@ -60,7 +60,15 @@ npm run dev
    - Phones turn into 4 colorful touch buttons (🟥 Red ▲, 🟦 Cyan ◆, 🟨 Yellow ●, 🟩 Green ■).
    - Fast answers earn more points; streak multipliers reward consecutive right picks!
 
-5. **🕹️ Controls & Latency Playground**:
+5. **🏓 Pong Arena (Two-Player Retro Cyber Tennis)**:
+   - High-speed 60 FPS competitive arcade duel for 2 players.
+   - **Dynamic Mobile Paddle Slider**: Smartphone touch screen transforms into a vertical paddle slider with tactile haptics.
+   - **Accelerating Rallies**: Progressive ball speed acceleration after each successful paddle deflection.
+   - **Steep Reflection Angles**: Ball trajectory changes based on strike point on the paddle.
+   - **Host Keyboard Fallback**: `W`/`S` (Player 1 Left) and `▲`/`▼` (Player 2 Right).
+   - Features match-point celebrations, sound synthesizers, and seamless rematches.
+
+6. **🕹️ Controls & Latency Playground**:
    - Interactive physics sandbox.
    - Test virtual analog joystick gliding, pulse ripples (`Button A`), and turbo spins (`Button B`).
    - Live millisecond ping meter and event counters to feel real-time latency.

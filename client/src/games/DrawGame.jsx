@@ -24,6 +24,10 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
   const roundTimerRef = useRef(null);
   const hintTimerRef = useRef(null);
   const stateRef = useRef({ gameState: 'IDLE', currentWord: '', drawerId: null });
+  const timeLeftRef = useRef(timeLeft);
+  timeLeftRef.current = timeLeft;
+  const playersRef = useRef(players);
+  playersRef.current = players;
 
   // Initialize and preserve scores
   useEffect(() => {
@@ -53,7 +57,7 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
       const { playerId, playerIndex, type } = data;
       const { gameState: state, currentWord: word, drawerId, roundWinners: winners } = stateRef.current;
 
-      const player = players.find((p) => p.id === playerId);
+      const player = playersRef.current.find((p) => p.id === playerId);
       const playerName = player ? player.name : `Player ${playerIndex}`;
 
       if (type === 'DRAW_STROKE' && state === 'DRAWING' && playerId === drawerId) {
@@ -83,7 +87,7 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
 
         if (isCorrect) {
           // Award points: faster guess = more points
-          const pointsEarned = 200 + Math.max(50, timeLeft * 8);
+          const pointsEarned = 200 + Math.max(50, timeLeftRef.current * 8);
 
           setScores((prev) => ({
             ...prev,
@@ -115,7 +119,7 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
 
     socket.on('controller:input', handleInput);
     return () => socket.off('controller:input', handleInput);
-  }, [players, socket, timeLeft]);
+  }, [socket]);
 
   // Canvas drawing replay helper
   const drawStrokeOnCanvas = (stroke) => {

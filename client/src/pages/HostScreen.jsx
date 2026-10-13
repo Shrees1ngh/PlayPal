@@ -3,7 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { socket, measurePing } from '../socket';
 import { GAMES, getGameById } from '../games/registry';
 import sfx from '../utils/sfx';
-import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X, Volume2, VolumeX, Crown, RotateCcw } from 'lucide-react';
+import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X, Volume2, VolumeX, Crown, RotateCcw, Maximize2, Minimize2, Info, HelpCircle, FastForward } from 'lucide-react';
 
 export default function HostScreen() {
   const [roomCode, setRoomCode] = useState('');
@@ -14,6 +14,8 @@ export default function HostScreen() {
   const [copied, setCopied] = useState(false);
   const [serverStatus, setServerStatus] = useState('connecting');
   const [isMuted, setIsMuted] = useState(() => sfx.isMuted());
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [selectedGameForInfo, setSelectedGameForInfo] = useState(null);
   const [partyScores, setPartyScores] = useState(() => {
     try {
       return JSON.parse(sessionStorage.getItem('playpal_party_scores') || '{}');
@@ -26,14 +28,21 @@ export default function HostScreen() {
 
   // Discover server and create or reclaim room
   useEffect(() => {
-    // 1. Fetch server config for detected LAN IP (falls back gracefully)
-    const serverUrl = import.meta.env.VITE_SOCKET_URL || `http://${window.location.hostname}:3001`;
-    fetch(`${serverUrl}/api/config`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.lanIp) setLanIp(data.lanIp);
-      })
-      .catch(() => {});
+    // 1. Fetch server config for detected LAN IP (preserves local dev, avoids mixed-content on HTTPS)
+    const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    const isLocalhostEnv = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+    const serverUrl = import.meta.env.VITE_SOCKET_URL
+      ? import.meta.env.VITE_SOCKET_URL
+      : (isLocalhostEnv ? `http://${window.location.hostname}:3001` : '');
+
+    if (serverUrl || !isHttps) {
+      fetch(`${serverUrl}/api/config`)
+        .then((res) => res.json())
+        .then((data) => {
+          if (data.lanIp) setLanIp(data.lanIp);
+        })
+        .catch(() => {});
+    }
 
     // 2. Create or reclaim existing room on socket
     const setupRoom = () => {
@@ -110,6 +119,18 @@ export default function HostScreen() {
     socket.emit('room:set_game', { gameId });
   };
 
+  const handleQuickPlay = () => {
+    const connectedCount = players.filter((p) => p.connected).length;
+    // Find first playable game
+    const playable = GAMES.find((g) => connectedCount >= g.minPlayers);
+    if (playable) {
+      handleLaunchGame(playable.id);
+    } else {
+      // Default to playground or open test controller
+      handleLaunchGame('playground');
+    }
+  };
+
   const handleBackToLobby = () => {
     setActiveGame('lobby');
     socket.emit('room:set_game', { gameId: 'lobby' });
@@ -119,6 +140,20 @@ export default function HostScreen() {
     const nextMuted = sfx.toggleMute();
     setIsMuted(nextMuted);
   };
+
+  const handleToggleFullscreen = () => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().then(() => setIsFullscreen(true)).catch(() => {});
+    } else {
+      document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   const handleGameWin = ({ winnerId, winnerName }) => {
     if (!winnerId) return;
@@ -179,6 +214,16 @@ export default function HostScreen() {
             title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
           >
             {isMuted ? <VolumeX size={18} color="var(--text-muted)" /> : <Volume2 size={18} color="var(--neon-green)" />}
+          </button>
+
+          {/* Fullscreen Toggle */}
+          <button
+            onClick={handleToggleFullscreen}
+            className="arcade-btn arcade-btn-secondary"
+            style={{ padding: '8px 12px' }}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen (TV/Display Mode)'}
+          >
+            {isFullscreen ? <Minimize2 size={18} color="var(--neon-cyan)" /> : <Maximize2 size={18} color="var(--neon-cyan)" />}
           </button>
 
           <div className="glass-panel" style={{ padding: '6px 16px', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -508,9 +553,24 @@ export default function HostScreen() {
 
               {/* Game Catalogue Section */}
               <div className="glass-panel" style={{ padding: 28, flex: 1, display: 'flex', flexDirection: 'column' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
-                  <Sparkles size={22} color="var(--neon-cyan)" />
-                  <h3 style={{ fontSize: '1.3rem', fontWeight: 800 }}>Select Game or Mode</h3>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <Sparkles size={22} color="var(--neon-cyan)" />
+                    <h3 style={{ fontSize: '1.3rem', fontWeight: 800 }}>Game Library ({GAMES.length})</h3>
+                  </div>
+
+                  <button
+                    onClick={handleQuickPlay}
+                    className="arcade-btn"
+                    style={{
+                      padding: '8px 18px',
+                      fontSize: '0.85rem',
+                      background: 'linear-gradient(135deg, #00FF88, #00B359)',
+                      color: '#030816',
+                    }}
+                  >
+                    <FastForward size={16} /> Quick Play
+                  </button>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, flex: 1 }}>
@@ -536,21 +596,46 @@ export default function HostScreen() {
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
                             <span style={{ fontSize: '2.5rem' }}>{game.icon}</span>
-                            <span
-                              className="mono"
-                              style={{
-                                background: 'rgba(255, 255, 255, 0.08)',
-                                color: game.color,
-                                padding: '4px 10px',
-                                borderRadius: 8,
-                                fontSize: '0.75rem',
-                                fontWeight: 800,
-                              }}
-                            >
-                              {game.badge}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <button
+                                onClick={() => setSelectedGameForInfo(game)}
+                                title="View Game Instructions"
+                                style={{
+                                  background: 'rgba(255, 255, 255, 0.08)',
+                                  border: 'none',
+                                  borderRadius: 8,
+                                  color: 'var(--text-muted)',
+                                  cursor: 'pointer',
+                                  padding: '4px 6px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                }}
+                                onMouseEnter={(e) => (e.currentTarget.style.color = '#fff')}
+                                onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+                              >
+                                <Info size={16} />
+                              </button>
+                              <span
+                                className="mono"
+                                style={{
+                                  background: 'rgba(255, 255, 255, 0.08)',
+                                  color: game.color,
+                                  padding: '4px 10px',
+                                  borderRadius: 8,
+                                  fontSize: '0.75rem',
+                                  fontWeight: 800,
+                                }}
+                              >
+                                {game.badge}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 6 }}>
+                            <h4 style={{ fontSize: '1.35rem', fontWeight: 800 }}>{game.title}</h4>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+                              👥 {game.minPlayers === game.maxPlayers ? `${game.minPlayers}P` : `${game.minPlayers}-${game.maxPlayers}P`}
                             </span>
                           </div>
-                          <h4 style={{ fontSize: '1.35rem', fontWeight: 800, marginBottom: 6 }}>{game.title}</h4>
                           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: 1.5 }}>
                             {game.description}
                           </p>
@@ -568,12 +653,102 @@ export default function HostScreen() {
                           onClick={() => handleLaunchGame(game.id)}
                           disabled={!canLaunch}
                         >
-                          <Play size={18} /> {canLaunch ? `Launch ${game.title}` : `Need ${game.minPlayers}+ Players to Launch`}
+                          <Play size={18} /> {canLaunch ? `Launch ${game.title}` : `Need ${game.minPlayers}+ Players (${connectedCount}/${game.minPlayers})`}
                         </button>
                       </div>
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Game Instructions Modal */}
+        {selectedGameForInfo && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(3, 8, 22, 0.85)',
+              backdropFilter: 'blur(8px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 100,
+              padding: 24,
+            }}
+            onClick={() => setSelectedGameForInfo(null)}
+          >
+            <div
+              className="glass-panel"
+              style={{
+                maxWidth: 520,
+                width: '100%',
+                padding: 32,
+                borderRadius: 24,
+                border: `2px solid ${selectedGameForInfo.color}`,
+                boxShadow: `0 20px 60px rgba(0,0,0,0.8), 0 0 40px ${selectedGameForInfo.color}33`,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span style={{ fontSize: '2.5rem' }}>{selectedGameForInfo.icon}</span>
+                  <div>
+                    <h3 style={{ fontSize: '1.6rem', fontWeight: 900 }}>{selectedGameForInfo.title}</h3>
+                    <span className="mono" style={{ fontSize: '0.8rem', color: selectedGameForInfo.color, fontWeight: 700 }}>
+                      {selectedGameForInfo.badge} • {selectedGameForInfo.minPlayers}-{selectedGameForInfo.maxPlayers} PLAYERS
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSelectedGameForInfo(null)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-muted)',
+                    cursor: 'pointer',
+                    padding: 6,
+                  }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <p style={{ color: '#fff', fontSize: '1rem', lineHeight: 1.5, marginBottom: 20 }}>
+                {selectedGameForInfo.description}
+              </p>
+
+              <h4 style={{ fontSize: '0.95rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: 1, color: 'var(--neon-cyan)', marginBottom: 12 }}>
+                How to Play:
+              </h4>
+              <ul style={{ paddingLeft: 20, color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: 1.8, marginBottom: 28 }}>
+                {(selectedGameForInfo.instructions || []).map((step, idx) => (
+                  <li key={idx} style={{ marginBottom: 4 }}>
+                    {step}
+                  </li>
+                ))}
+              </ul>
+
+              <div style={{ display: 'flex', gap: 12 }}>
+                <button
+                  className="arcade-btn"
+                  style={{ flex: 1, ...selectedGameForInfo.buttonStyle }}
+                  onClick={() => {
+                    handleLaunchGame(selectedGameForInfo.id);
+                    setSelectedGameForInfo(null);
+                  }}
+                  disabled={players.filter((p) => p.connected).length < selectedGameForInfo.minPlayers}
+                >
+                  <Play size={18} /> Launch Now
+                </button>
+                <button
+                  className="arcade-btn arcade-btn-secondary"
+                  onClick={() => setSelectedGameForInfo(null)}
+                >
+                  Close
+                </button>
               </div>
             </div>
           </div>
