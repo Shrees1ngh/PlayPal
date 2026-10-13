@@ -101,7 +101,7 @@ class SoundFX {
 
 const sfx = new SoundFX();
 
-export default function TankArenaGame({ players, socket, onBackToLobby }) {
+export default function TankArenaGame({ players, socket, onBackToLobby, onGameWin }) {
   const canvasRef = useRef(null);
   const [soundOn, setSoundOn] = useState(true);
   const [matchWinner, setMatchWinner] = useState(null);
@@ -703,6 +703,9 @@ export default function TankArenaGame({ players, socket, onBackToLobby }) {
               wins: (prev[winner.id]?.wins || 0) + 1,
             },
           }));
+          if (onGameWin) {
+            onGameWin({ winnerId: winner.id, winnerName: winner.name });
+          }
           try {
             confetti({ particleCount: 150, spread: 90 });
           } catch (e) {}

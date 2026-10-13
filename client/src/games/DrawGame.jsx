@@ -8,7 +8,7 @@ const WORD_BANK = [
   'CAMPFIRE', 'POPCORN', 'GHOST', 'UNICORN', 'HELICOPTER', 'RAINBOW'
 ];
 
-export default function DrawGame({ players, socket, onBackToLobby }) {
+export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) {
   const canvasRef = useRef(null);
   const [gameState, setGameState] = useState('IDLE'); // IDLE, DRAWING, ROUND_RESULT, MATCH_OVER
   const [round, setRound] = useState(1);
@@ -252,6 +252,10 @@ export default function DrawGame({ players, socket, onBackToLobby }) {
         startNewRound();
       } else {
         setGameState('MATCH_OVER');
+        const sorted = [...players].sort((a, b) => (scores[b.id] || 0) - (scores[a.id] || 0));
+        if (sorted.length > 0 && onGameWin) {
+          onGameWin({ winnerId: sorted[0].id, winnerName: sorted[0].name });
+        }
         try {
           confetti({ particleCount: 200, spread: 100 });
         } catch (e) {}

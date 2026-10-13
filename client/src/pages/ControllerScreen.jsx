@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { socket, measurePing } from '../socket';
 import VirtualJoystick from '../components/VirtualJoystick';
 import DrawController from '../components/controllers/DrawController';
+import QuizController from '../components/controllers/QuizController';
 import { Maximize2, Zap, Wifi, ShieldAlert, Sparkles, RefreshCw } from 'lucide-react';
 
 export default function ControllerScreen() {
@@ -422,6 +423,11 @@ export default function ControllerScreen() {
       {/* Mode: DRAW & GUESS */}
       {activeGame === 'draw' && (
         <DrawController socket={socket} player={player} />
+      )}
+
+      {/* Mode: QUIZ CLASH */}
+      {activeGame === 'quiz' && (
+        <QuizController socket={socket} player={player} />
       )}
 
       {/* Mode B: REACTION BLITZ CONTROLLER */}

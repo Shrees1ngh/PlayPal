@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { socket, measurePing } from '../socket';
 import { GAMES, getGameById } from '../games/registry';
-import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X } from 'lucide-react';
+import sfx from '../utils/sfx';
+import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X, Volume2, VolumeX, Crown, RotateCcw } from 'lucide-react';
 
 export default function HostScreen() {
   const [roomCode, setRoomCode] = useState('');
@@ -12,6 +13,16 @@ export default function HostScreen() {
   const [hostPing, setHostPing] = useState(null);
   const [copied, setCopied] = useState(false);
   const [serverStatus, setServerStatus] = useState('connecting');
+  const [isMuted, setIsMuted] = useState(() => sfx.isMuted());
+  const [partyScores, setPartyScores] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('playpal_party_scores') || '{}');
+    } catch (e) {
+      return {};
+    }
+  });
+
+  const prevPlayerCountRef = useRef(0);
 
   // Discover server and create or reclaim room
   useEffect(() => {
@@ -35,7 +46,10 @@ export default function HostScreen() {
           sessionStorage.setItem('playpal_host_room', res.roomCode);
           setRoomCode(res.roomCode);
           if (res.lanIp) setLanIp(res.lanIp);
-          if (res.players) setPlayers(res.players);
+          if (res.players) {
+            setPlayers(res.players);
+            prevPlayerCountRef.current = res.players.length;
+          }
           if (res.activeGame) setActiveGame(res.activeGame);
           setServerStatus('connected');
         }
@@ -48,9 +62,13 @@ export default function HostScreen() {
       socket.on('connect', setupRoom);
     }
 
-    // 3. Listen to player roster changes
-    socket.on('room:players_updated', ({ players }) => {
-      setPlayers(players);
+    // 3. Listen to player roster changes & play join chime
+    socket.on('room:players_updated', ({ players: updatedPlayers }) => {
+      if (updatedPlayers.length > prevPlayerCountRef.current) {
+        sfx.playerJoin();
+      }
+      prevPlayerCountRef.current = updatedPlayers.length;
+      setPlayers(updatedPlayers);
     });
 
     // 4. Ping ticker
@@ -87,6 +105,7 @@ export default function HostScreen() {
   };
 
   const handleLaunchGame = (gameId) => {
+    sfx.gameStart();
     setActiveGame(gameId);
     socket.emit('room:set_game', { gameId });
   };
@@ -94,6 +113,34 @@ export default function HostScreen() {
   const handleBackToLobby = () => {
     setActiveGame('lobby');
     socket.emit('room:set_game', { gameId: 'lobby' });
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = sfx.toggleMute();
+    setIsMuted(nextMuted);
+  };
+
+  const handleGameWin = ({ winnerId, winnerName }) => {
+    if (!winnerId) return;
+    setPartyScores((prev) => {
+      const updated = { ...prev };
+      const current = updated[winnerId] || { name: winnerName, crowns: 0 };
+      updated[winnerId] = {
+        name: winnerName || current.name,
+        crowns: current.crowns + 1,
+      };
+      try {
+        sessionStorage.setItem('playpal_party_scores', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
+  };
+
+  const handleResetPartyScores = () => {
+    setPartyScores({});
+    try {
+      sessionStorage.removeItem('playpal_party_scores');
+    } catch (e) {}
   };
 
   return (
@@ -123,7 +170,17 @@ export default function HostScreen() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          {/* Sound Mute Toggle */}
+          <button
+            onClick={handleToggleMute}
+            className="arcade-btn arcade-btn-secondary"
+            style={{ padding: '8px 12px' }}
+            title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+          >
+            {isMuted ? <VolumeX size={18} color="var(--text-muted)" /> : <Volume2 size={18} color="var(--neon-green)" />}
+          </button>
+
           <div className="glass-panel" style={{ padding: '6px 16px', display: 'flex', alignItems: 'center', gap: 8 }}>
             <span
               style={{
@@ -157,7 +214,7 @@ export default function HostScreen() {
           const game = getGameById(activeGame);
           if (!game) return null;
           const Component = game.HostComponent;
-          return <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} />;
+          return <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} />;
         })()}
 
         {activeGame === 'lobby' && (
@@ -286,77 +343,168 @@ export default function HostScreen() {
                   </div>
                 ) : (
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 16 }}>
-                    {players.map((p) => (
-                      <div
-                        key={p.id}
-                        className="glass-panel"
-                        style={{
-                          padding: 16,
-                          borderRadius: 16,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 14,
-                          borderLeft: `5px solid ${p.color}`,
-                          background: p.bg || 'rgba(255,255,255,0.03)',
-                        }}
-                      >
+                    {players.map((p) => {
+                      const playerCrowns = partyScores[p.id]?.crowns || 0;
+                      return (
                         <div
+                          key={p.id}
+                          className="glass-panel"
                           style={{
-                            width: 48,
-                            height: 48,
-                            borderRadius: 14,
-                            background: `${p.color}33`,
-                            border: `2px solid ${p.color}`,
+                            padding: 16,
+                            borderRadius: 16,
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: '1.6rem',
+                            gap: 14,
+                            borderLeft: `5px solid ${p.color}`,
+                            background: p.bg || 'rgba(255,255,255,0.03)',
                           }}
                         >
-                          {p.avatar}
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 800, fontSize: '1.05rem', color: p.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {p.name}
+                          <div
+                            style={{
+                              width: 48,
+                              height: 48,
+                              borderRadius: 14,
+                              background: `${p.color}33`,
+                              border: `2px solid ${p.color}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: '1.6rem',
+                            }}
+                          >
+                            {p.avatar}
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                            <span
-                              style={{
-                                width: 6,
-                                height: 6,
-                                borderRadius: '50%',
-                                background: p.connected ? 'var(--neon-green)' : '#ff4d4f',
-                              }}
-                            />
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                              Player {p.playerIndex} • {p.connected ? 'Ready' : 'Disconnected'}
-                            </span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <span style={{ fontWeight: 800, fontSize: '1.05rem', color: p.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {p.name}
+                              </span>
+                              {playerCrowns > 0 && (
+                                <span
+                                  title={`${playerCrowns} Tournament Crowns`}
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    background: 'rgba(255, 230, 0, 0.15)',
+                                    border: '1px solid rgba(255, 230, 0, 0.4)',
+                                    color: 'var(--neon-yellow)',
+                                    padding: '1px 6px',
+                                    borderRadius: 8,
+                                    fontWeight: 900,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 2,
+                                  }}
+                                >
+                                  👑 {playerCrowns}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                              <span
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: '50%',
+                                  background: p.connected ? 'var(--neon-green)' : '#ff4d4f',
+                                }}
+                              />
+                              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                Player {p.playerIndex} • {p.connected ? 'Ready' : 'Disconnected'}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        <button
-                          onClick={() => socket.emit('room:kick_player', { targetPlayerId: p.id })}
-                          title={`Remove ${p.name}`}
-                          style={{
-                            background: 'rgba(255, 0, 85, 0.08)',
-                            border: '1px solid rgba(255, 0, 85, 0.2)',
-                            color: 'var(--text-muted)',
-                            cursor: 'pointer',
-                            padding: '4px 6px',
-                            borderRadius: 8,
-                            display: 'flex',
-                            alignItems: 'center',
-                          }}
-                          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--neon-pink)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    ))}
+                          <button
+                            onClick={() => socket.emit('room:kick_player', { targetPlayerId: p.id })}
+                            title={`Remove ${p.name}`}
+                            style={{
+                              background: 'rgba(255, 0, 85, 0.08)',
+                              border: '1px solid rgba(255, 0, 85, 0.2)',
+                              color: 'var(--text-muted)',
+                              cursor: 'pointer',
+                              padding: '4px 6px',
+                              borderRadius: 8,
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--neon-pink)')}
+                            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
+
+              {/* Party Tournament Standings Banner (if any player has crowns) */}
+              {Object.values(partyScores).some((s) => s.crowns > 0) && (
+                <div
+                  className="glass-panel"
+                  style={{
+                    padding: '12px 20px',
+                    borderRadius: 16,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    background: 'linear-gradient(90deg, rgba(255, 230, 0, 0.1), rgba(0, 240, 255, 0.05))',
+                    border: '1px solid rgba(255, 230, 0, 0.35)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <Crown size={22} color="var(--neon-yellow)" />
+                    <div>
+                      <span style={{ fontWeight: 800, fontSize: '0.95rem', color: '#fff' }}>
+                        Party Tournament Standings
+                      </span>
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginLeft: 8 }}>
+                        Crowns won across game rounds
+                      </span>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      {players
+                        .filter((p) => (partyScores[p.id]?.crowns || 0) > 0)
+                        .sort((a, b) => (partyScores[b.id]?.crowns || 0) - (partyScores[a.id]?.crowns || 0))
+                        .map((p) => (
+                          <span
+                            key={p.id}
+                            className="mono"
+                            style={{
+                              fontSize: '0.85rem',
+                              fontWeight: 800,
+                              color: p.color,
+                              background: 'rgba(0,0,0,0.4)',
+                              padding: '4px 10px',
+                              borderRadius: 8,
+                              border: '1px solid rgba(255,255,255,0.08)',
+                            }}
+                          >
+                            {p.avatar} {p.name}: 👑{partyScores[p.id]?.crowns}
+                          </span>
+                        ))}
+                    </div>
+                    <button
+                      onClick={handleResetPartyScores}
+                      title="Reset Tournament Crowns"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer',
+                        padding: 4,
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Game Catalogue Section */}
               <div className="glass-panel" style={{ padding: 28, flex: 1, display: 'flex', flexDirection: 'column' }}>

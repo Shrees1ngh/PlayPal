@@ -2,8 +2,27 @@ import ReactionGame from './ReactionGame';
 import TankArenaGame from './TankArenaGame';
 import DrawGame from './DrawGame';
 import PlaygroundGame from './PlaygroundGame';
+import QuizGame from './QuizGame';
 
 export const GAMES = [
+  {
+    id: 'quiz',
+    title: 'Quiz Clash',
+    badge: 'TRIVIA PARTY',
+    icon: '🧠',
+    minPlayers: 1,
+    maxPlayers: 6,
+    color: '#FF3366',
+    borderColor: 'rgba(255, 51, 102, 0.4)',
+    buttonClass: 'arcade-btn',
+    buttonStyle: {
+      background: 'linear-gradient(135deg, #FF3366, #990033)',
+      color: '#fff',
+      boxShadow: '0 6px 20px rgba(255, 51, 102, 0.4)',
+    },
+    description: 'Fast-paced party trivia! Questions appear on laptop screen; players smash colored shapes on their phones to lock in answers!',
+    HostComponent: QuizGame,
+  },
   {
     id: 'draw',
     title: 'Draw & Guess',
@@ -71,3 +90,4 @@ export const GAMES = [
 ];
 
 export const getGameById = (id) => GAMES.find((g) => g.id === id);
+

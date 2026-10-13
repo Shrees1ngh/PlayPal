@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import { ArrowLeft, Trophy, Zap, AlertTriangle, Play, RotateCcw } from 'lucide-react';
+import sfx from '../utils/sfx';
 
-export default function ReactionGame({ players, socket, onBackToLobby }) {
+export default function ReactionGame({ players, socket, onBackToLobby, onGameWin }) {
   const [gameState, setGameState] = useState('IDLE'); // IDLE, COUNTDOWN, WAITING, ACTIVE, ROUND_RESULT, MATCH_OVER
   const [countdown, setCountdown] = useState(3);
   const [round, setRound] = useState(1);
@@ -61,6 +62,7 @@ export default function ReactionGame({ players, socket, onBackToLobby }) {
         roundLockedRef.current = true;
 
         clearTimeout(waitingTimeoutRef.current);
+        sfx.wrong();
 
         setScores((prev) => ({
           ...prev,
@@ -90,6 +92,7 @@ export default function ReactionGame({ players, socket, onBackToLobby }) {
         const reactionMs = Math.max(10, Date.now() - signalStartTimeRef.current);
         const speedBonus = Math.max(0, Math.floor(1000 - reactionMs));
         const totalPoints = 500 + speedBonus;
+        sfx.correct();
 
         setScores((prev) => ({
           ...prev,
@@ -138,9 +141,15 @@ export default function ReactionGame({ players, socket, onBackToLobby }) {
           return nextR;
         } else {
           setGameState('MATCH_OVER');
+          sfx.victory();
           try {
             confetti({ particleCount: 200, spread: 120 });
           } catch (e) {}
+
+          const sorted = [...players].sort((a, b) => (scores[b.id] || 0) - (scores[a.id] || 0));
+          if (sorted.length > 0 && onGameWin) {
+            onGameWin({ winnerId: sorted[0].id, winnerName: sorted[0].name });
+          }
           return prevRound;
         }
       });
