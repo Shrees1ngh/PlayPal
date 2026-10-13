@@ -16,6 +16,19 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// API Endpoints
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', uptime: process.uptime() });
+});
+
+app.get('/api/config', (req, res) => {
+  res.json({
+    lanIp: getLanIp(),
+    port: PORT,
+    env: process.env.NODE_ENV || 'development'
+  });
+});
+
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: {

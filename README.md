@@ -54,10 +54,45 @@ npm run dev
    - **Live Vector Replay**: Host screen streams the drawing strokes in real-time at 60 FPS with secret word blanks and gradual letter reveals.
    - **Live Guess Chat**: Other players type guesses from their phones; correct guesses trigger celebratory animations and speed bonuses!
 
-4. **🕹️ Controls & Latency Playground**:
+4. **🧠 Quiz Clash (Fast-Paced Trivia Battle)**:
+   - Kahoot & Jackbox style multiplayer party quiz for 1–6 players.
+   - Questions and 15-second timer bar appear on the big host display.
+   - Phones turn into 4 colorful touch buttons (🟥 Red ▲, 🟦 Cyan ◆, 🟨 Yellow ●, 🟩 Green ■).
+   - Fast answers earn more points; streak multipliers reward consecutive right picks!
+
+5. **🕹️ Controls & Latency Playground**:
    - Interactive physics sandbox.
    - Test virtual analog joystick gliding, pulse ripples (`Button A`), and turbo spins (`Button B`).
    - Live millisecond ping meter and event counters to feel real-time latency.
+
+---
+
+## ☁️ Deployment Guide (Vercel + Render)
+
+You can deploy PlayPal with **Frontend on Vercel** and **Backend on Render**:
+
+### Step 1: Deploy Backend to Render (Socket.IO Server)
+1. Go to [Render.com](https://render.com) and click **New +** → **Web Service**.
+2. Connect your GitHub repository (`PlayPal`).
+3. Settings:
+   - **Name**: `playpal-server`
+   - **Environment**: `Node`
+   - **Build Command**: `npm run install:all && npm run build`
+   - **Start Command**: `npm start`
+   - **Health Check Path**: `/api/health`
+4. Click **Create Web Service**. Once deployed, copy your Render URL (e.g., `https://playpal-server.onrender.com`).
+
+### Step 2: Deploy Frontend to Vercel
+1. Go to [Vercel.com](https://vercel.com) and click **Add New...** → **Project**.
+2. Import your GitHub repository (`PlayPal`).
+3. In Project Settings:
+   - **Build Command**: `npm run build --prefix client` (or leave default if `vercel.json` is detected)
+   - **Output Directory**: `client/dist`
+4. Add **Environment Variable**:
+   - `VITE_SOCKET_URL` = `https://playpal-server.onrender.com` *(your Render server URL)*
+5. Click **Deploy**.
+
+Done! Your game will be live with full HTTPS, Screen Wake Lock, and instant QR pairing for friends anywhere in the world!
 
 ---
 
@@ -65,15 +100,18 @@ npm run dev
 
 ```
 PlayPal/
+├── vercel.json             # Vercel SPA routing rewrites & client build
+├── render.yaml             # Render 1-click cloud specification
 ├── server/                 # Node.js + Express + Socket.IO
-│   └── src/index.js        # Room registry, LAN auto-discovery, input relay
+│   └── src/index.js        # Room registry, LAN auto-discovery, input relay, /api/health
 ├── client/                 # Vite + React (Host Screen + Mobile Controller)
 │   ├── src/
 │   │   ├── pages/
-│   │   │   ├── HostScreen.jsx        # Big screen lobby, QR, dynamic games grid
+│   │   │   ├── HostScreen.jsx        # Big screen lobby, QR, dynamic games grid, Crowns
 │   │   │   └── ControllerScreen.jsx  # Mobile gamepad & dynamic layout host
 │   │   ├── games/
 │   │   │   ├── registry.js           # Centralized pluggable Game Registry
+│   │   │   ├── QuizGame.jsx          # Quiz Clash trivia battle engine
 │   │   │   ├── DrawGame.jsx          # Draw & Guess host canvas engine
 │   │   │   ├── TankArenaGame.jsx     # Neon Tank Arena 2D physics combat
 │   │   │   ├── ReactionGame.jsx      # Reaction Blitz game engine
@@ -81,19 +119,11 @@ PlayPal/
 │   │   ├── components/
 │   │   │   ├── VirtualJoystick.jsx   # Touch analog joystick
 │   │   │   └── controllers/
+│   │   │       ├── QuizController.jsx # 4-choice mobile buzzer pad
 │   │   │       └── DrawController.jsx # Mobile drawing canvas & guess submitter
+│   │   ├── utils/
+│   │   │   └── sfx.js                # Web Audio API sound synthesizer
 │   │   └── socket.js                 # Dynamic socket connection
-├── package.json            # Unified dev scripts
+├── package.json            # Unified scripts (build, start, dev, install:all)
 └── README.md
 ```
-
----
-
-## 🌐 Playing Remotely Over the Internet
-
-To play with friends in other houses/locations:
-1. Run a tunnel like [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) or [ngrok](https://ngrok.com/):
-   ```bash
-   ngrok http 5173
-   ```
-2. Or deploy the `server/` to Render/Fly.io/Railway and `client/` to Vercel.
