@@ -197,9 +197,7 @@ io.on('connection', (socket) => {
   socket.on('room:set_game', ({ gameId }, callback) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    console.log(`[DEBUG room:set_game] socketId: ${socket.id}, roomCode: ${roomCode}, roomFound: ${!!room}, hostSocket: ${room?.hostSocketId}, gameId: ${gameId}`);
     if (!room || room.hostSocketId !== socket.id) {
-      console.log(`[DEBUG room:set_game REJECTED] room mismatch or not host`);
       if (typeof callback === 'function') callback({ success: false, error: 'Not host or room not found' });
       return;
     }
