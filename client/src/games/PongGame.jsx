@@ -89,37 +89,30 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
   const playersRef = useRef(players);
   playersRef.current = players;
 
-  // Active Game State in Ref for 60 FPS Physics (does not reset on re-renders)
+  // Active Game State in Ref for 60 FPS Interpolation
   const engineRef = useRef({
     width: 1000,
     height: 600,
     paddleHeight: 110,
     paddleWidth: 16,
-    p1: { y: 245, vy: 0, targetY: 245, color: '#00F0FF', name: 'Player 1', avatar: '⚡' },
-    p2: { y: 245, vy: 0, targetY: 245, color: '#FF007F', name: 'Player 2', avatar: '🚀' },
-    p1BtnDir: 0, // -1: up, 1: down, 0: idle
-    p2BtnDir: 0, // -1: up, 1: down, 0: idle
+    p1: { y: 245, color: '#00F0FF', name: 'Player 1', avatar: '⚡' },
+    p2: { y: 245, color: '#FF007F', name: 'Player 2', avatar: '🚀' },
     ball: {
       x: 500,
       y: 300,
-      vx: 6.5,
-      vy: 2.5,
       radius: 9,
-      speed: 6.5,
       trail: [],
     },
     particles: [],
     lastFrameTime: performance.now(),
-    keysDown: {},
-    active: false,
-    score: { p1: 0, p2: 0 },
+    target: null, // Holds latest authoritative server snapshot
   });
 
   // Assign Player Names and Colors to P1 & P2 dynamically (resolved by playerIndex with safe fallbacks)
   const p1Player = players.find(p => Number(p.playerIndex) === 1) || players[0] || { name: 'Player 1', avatar: '⚡', color: '#00F0FF', id: 'p1', playerIndex: 1 };
   const p2Player = players.find(p => Number(p.playerIndex) === 2) || (players.length > 1 ? players.find(p => p.id !== p1Player.id) : null) || { name: 'Player 2', avatar: '🚀', color: '#FF007F', id: 'p2', playerIndex: 2 };
 
-  // Sync engine names and colors when players roster changes
+  // Sync engine names and avatars when players roster changes
   useEffect(() => {
     if (engineRef.current) {
       if (p1Player?.name) engineRef.current.p1.name = p1Player.name;
@@ -129,91 +122,98 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
     }
   }, [p1Player, p2Player]);
 
-  // Controller Input Listener (Supports PADDLE_MOVE, JOYSTICK, and BTN_DOWN/BTN_UP)
+  const spawnSparks = (x, y, color) => {
+    const engine = engineRef.current;
+    for (let i = 0; i < 14; i++) {
+      engine.particles.push({
+        x,
+        y,
+        vx: (Math.random() - 0.5) * 8,
+        vy: (Math.random() - 0.5) * 8,
+        color,
+        life: 1,
+      });
+    }
+  };
+
+  // Authoritative Server Snapshot Listener
   useEffect(() => {
-    const handleInput = (data) => {
-      const { playerId, playerIndex, type } = data;
-      const engine = engineRef.current;
-      const maxPaddleY = engine.height - engine.paddleHeight;
+    const handleSync = (snapshot) => {
+      if (!snapshot || typeof snapshot !== 'object') return;
 
-      // Deterministically resolve paddle by verified playerIndex first
-      const pIdx = Number(playerIndex);
-      let targetPaddle = null;
-      let targetPlayerNum = null;
+      engineRef.current.target = snapshot;
 
-      if (pIdx === 1) {
-        targetPaddle = engine.p1;
-        targetPlayerNum = 1;
-      } else if (pIdx === 2) {
-        targetPaddle = engine.p2;
-        targetPlayerNum = 2;
-      } else if (playerId) {
-        // Fallback: match by playerId in players roster
-        const found = playersRef.current?.find((p) => p.id === playerId);
-        if (Number(found?.playerIndex) === 1) {
-          targetPaddle = engine.p1;
-          targetPlayerNum = 1;
-        } else if (Number(found?.playerIndex) === 2) {
-          targetPaddle = engine.p2;
-          targetPlayerNum = 2;
-        } else {
-          // Fallback by roster position
-          const listIdx = playersRef.current?.findIndex((p) => p.id === playerId);
-          if (listIdx === 0) {
-            targetPaddle = engine.p1;
-            targetPlayerNum = 1;
-          } else if (listIdx === 1) {
-            targetPaddle = engine.p2;
-            targetPlayerNum = 2;
+      if (snapshot.scores) {
+        setScores(snapshot.scores);
+      }
+      if (snapshot.state) {
+        setGameState(snapshot.state);
+      }
+      if (typeof snapshot.countdown === 'number') {
+        setCountdown(snapshot.countdown);
+      }
+
+      if (snapshot.winner) {
+        const winnerObj = snapshot.winner === 'p1' ? p1Player : p2Player;
+        setMatchWinner({
+          id: winnerObj?.id,
+          name: winnerObj?.name,
+          side: snapshot.winner === 'p1' ? 'P1 (Left)' : 'P2 (Right)',
+        });
+      } else {
+        setMatchWinner(null);
+      }
+
+      // Discrete Server Events (sfx, particles, and tournament victory)
+      const ev = snapshot.event;
+      if (ev) {
+        if (ev.type === 'HIT_P1') {
+          pongSfx.paddleHit();
+          spawnSparks(40 + 16, ev.y, '#00F0FF');
+        } else if (ev.type === 'HIT_P2') {
+          pongSfx.paddleHit();
+          spawnSparks(1000 - 40 - 16, ev.y, '#FF007F');
+        } else if (ev.type === 'WALL_HIT') {
+          pongSfx.wallHit();
+          spawnSparks(ev.x, ev.y, '#00F0FF');
+        } else if (ev.type === 'SCORE') {
+          pongSfx.score();
+        } else if (ev.type === 'MATCH_WIN') {
+          try {
+            confetti({ particleCount: 160, spread: 100, origin: { y: 0.5 } });
+          } catch (e) {}
+          if (onGameWin) {
+            const w = ev.winner === 'p1' ? p1Player : p2Player;
+            if (w?.id) onGameWin({ winnerId: w.id, winnerName: w.name });
           }
         }
       }
+    };
 
-      if (!targetPaddle) return;
+    socket.on('pong:sync', handleSync);
+    return () => socket.off('pong:sync', handleSync);
+  }, [socket, p1Player, p2Player, onGameWin]);
 
-      if (type === 'PADDLE_MOVE') {
-        // Direct normalized Y (0.0 = top, 1.0 = bottom)
-        const normY = Number(data.y);
-        if (!isNaN(normY)) {
-          targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, normY * maxPaddleY));
-        }
-      } else if (type === 'JOYSTICK') {
-        // Vertical joystick deflection (-1.0 to 1.0)
-        const dy = Number(data.y);
-        if (!isNaN(dy) && Math.abs(dy) > 0.06) {
-          targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dy * 18));
-        }
-      } else if (type === 'BTN_DOWN') {
-        const btn = String(data.btn || '').toUpperCase();
-        const dir = btn === 'UP' ? -1 : btn === 'DOWN' ? 1 : 0;
-        if (targetPlayerNum === 1) engine.p1BtnDir = dir;
-        else if (targetPlayerNum === 2) engine.p2BtnDir = dir;
-
-        // Immediate responsive step on initial touch
-        if (dir !== 0) {
-          targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dir * 36));
-        }
-      } else if (type === 'BTN_UP') {
-        const btn = String(data.btn || '').toUpperCase();
-        if (targetPlayerNum === 1 && (btn === 'UP' || btn === 'DOWN')) {
-          engine.p1BtnDir = 0;
-        } else if (targetPlayerNum === 2 && (btn === 'UP' || btn === 'DOWN')) {
-          engine.p2BtnDir = 0;
-        }
+  // Keyboard Fallback Controls (Routes directly to server-authoritative simulation)
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.code === 'KeyW') {
+        socket.emit('pong:input', { type: 'BTN_DOWN', btn: 'UP', playerIndex: 1 });
+      } else if (e.code === 'KeyS') {
+        socket.emit('pong:input', { type: 'BTN_DOWN', btn: 'DOWN', playerIndex: 1 });
+      } else if (e.code === 'ArrowUp') {
+        socket.emit('pong:input', { type: 'BTN_DOWN', btn: 'UP', playerIndex: 2 });
+      } else if (e.code === 'ArrowDown') {
+        socket.emit('pong:input', { type: 'BTN_DOWN', btn: 'DOWN', playerIndex: 2 });
       }
     };
 
-    socket.on('controller:input', handleInput);
-    return () => socket.off('controller:input', handleInput);
-  }, [socket]);
-
-  // Keyboard Fallback Controls for Host Screen
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      engineRef.current.keysDown[e.code] = true;
-    };
     const handleKeyUp = (e) => {
-      engineRef.current.keysDown[e.code] = false;
+      if (e.code === 'KeyW' || e.code === 'KeyS') {
+        socket.emit('pong:input', { type: 'BTN_UP', btn: 'UP', playerIndex: 1 });
+      } else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+        socket.emit('pong:input', { type: 'BTN_UP', btn: 'UP', playerIndex: 2 });
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -222,45 +222,9 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, []);
+  }, [socket]);
 
-  // Serve Ball Routine
-  const serveBall = (direction = 1) => {
-    const engine = engineRef.current;
-    const initialSpeed = 6.5;
-    const randomAngle = (Math.random() * 0.8 - 0.4); // slight vertical angle
-
-    engine.ball.x = engine.width / 2;
-    engine.ball.y = engine.height / 2;
-    engine.ball.speed = initialSpeed;
-    engine.ball.vx = direction * initialSpeed * Math.cos(randomAngle);
-    engine.ball.vy = initialSpeed * Math.sin(randomAngle);
-    engine.ball.trail = [];
-  };
-
-  // Start / Restart Countdown
-  const startCountdown = () => {
-    setGameState('COUNTDOWN');
-    setCountdown(3);
-    engineRef.current.active = false;
-    socket.emit('game:event', { type: 'COUNTDOWN', count: 3 });
-
-    let count = 3;
-    const timer = setInterval(() => {
-      count -= 1;
-      setCountdown(count);
-      socket.emit('game:event', { type: 'COUNTDOWN', count });
-
-      if (count <= 0) {
-        clearInterval(timer);
-        engineRef.current.active = true;
-        setGameState('ACTIVE');
-        socket.emit('game:event', { type: 'PONG_ACTIVE' });
-      }
-    }, 1000);
-  };
-
-  // Main 60 FPS Canvas Physics Engine
+  // Main 60 FPS Canvas Interpolation & Render Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -271,9 +235,6 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
     canvas.width = WIDTH;
     canvas.height = HEIGHT;
 
-    serveBall(Math.random() < 0.5 ? 1 : -1);
-    startCountdown();
-
     let animId;
     engineRef.current.lastFrameTime = performance.now();
 
@@ -281,115 +242,25 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
       const dt = Math.min(2.0, (nowPerf - engineRef.current.lastFrameTime) / 16.67);
       engineRef.current.lastFrameTime = nowPerf;
       const engine = engineRef.current;
-      const keys = engine.keysDown;
-      const maxPaddleY = HEIGHT - engine.paddleHeight;
 
-      // 1. UPDATE PADDLES (Keyboard Fallback + Controller Buttons + Smooth Lerp)
-      const keySpeed = 10 * dt;
-      if (keys['KeyW'] || engine.p1BtnDir === -1) engine.p1.targetY = Math.max(10, engine.p1.targetY - keySpeed * 1.5);
-      if (keys['KeyS'] || engine.p1BtnDir === 1) engine.p1.targetY = Math.min(maxPaddleY - 10, engine.p1.targetY + keySpeed * 1.5);
-      if (keys['ArrowUp'] || engine.p2BtnDir === -1) engine.p2.targetY = Math.max(10, engine.p2.targetY - keySpeed * 1.5);
-      if (keys['ArrowDown'] || engine.p2BtnDir === 1) engine.p2.targetY = Math.min(maxPaddleY - 10, engine.p2.targetY + keySpeed * 1.5);
-
-      // Fast, responsive interpolation to target position (0.35 gives tight, snappy arcade feel)
-      engine.p1.y += (engine.p1.targetY - engine.p1.y) * 0.35 * dt;
-      engine.p2.y += (engine.p2.targetY - engine.p2.y) * 0.35 * dt;
-
-      // 2. UPDATE BALL (if match is actively running)
-      if (engine.active) {
-        const ball = engine.ball;
-        ball.x += ball.vx * dt;
-        ball.y += ball.vy * dt;
+      // Smooth snapshot interpolation
+      const target = engine.target;
+      if (target) {
+        engine.ball.x += (target.ball.x - engine.ball.x) * 0.45;
+        engine.ball.y += (target.ball.y - engine.ball.y) * 0.45;
+        engine.p1.y += (target.p1.y - engine.p1.y) * 0.45;
+        engine.p2.y += (target.p2.y - engine.p2.y) * 0.45;
 
         // Ball Trail
-        ball.trail.push({ x: ball.x, y: ball.y, alpha: 0.6 });
-        if (ball.trail.length > 8) ball.trail.shift();
-
-        // Top & Bottom Arena Wall Bounces
-        if (ball.y <= ball.radius + 6) {
-          ball.y = ball.radius + 7;
-          ball.vy = Math.abs(ball.vy);
-          pongSfx.wallHit();
-          spawnSparks(ball.x, ball.y, '#00F0FF');
-        } else if (ball.y >= HEIGHT - ball.radius - 6) {
-          ball.y = HEIGHT - ball.radius - 7;
-          ball.vy = -Math.abs(ball.vy);
-          pongSfx.wallHit();
-          spawnSparks(ball.x, ball.y, '#FF007F');
-        }
-
-        // PADDLE 1 (Left) Collision Check
-        const p1Left = 40;
-        const p1Right = p1Left + engine.paddleWidth;
-        const p1Top = engine.p1.y;
-        const p1Bottom = p1Top + engine.paddleHeight;
-
-        if (
-          ball.vx < 0 &&
-          ball.x - ball.radius <= p1Right &&
-          ball.x + ball.radius >= p1Left &&
-          ball.y >= p1Top - 6 &&
-          ball.y <= p1Bottom + 6
-        ) {
-          ball.x = p1Right + ball.radius;
-          // Dynamic reflection angle (-60° to +60°) based on where ball hits paddle
-          const hitOffset = (ball.y - (p1Top + engine.paddleHeight / 2)) / (engine.paddleHeight / 2);
-          const maxAngle = (Math.PI / 3); // 60 degrees
-          const bounceAngle = hitOffset * maxAngle;
-
-          ball.speed = Math.min(15, ball.speed + 0.45); // Progressive rally acceleration!
-          ball.vx = Math.abs(ball.speed * Math.cos(bounceAngle));
-          ball.vy = ball.speed * Math.sin(bounceAngle);
-
-          pongSfx.paddleHit();
-          spawnSparks(p1Right, ball.y, '#00F0FF');
-          socket.emit('game:event', {
-            type: 'PONG_HIT',
-            targetPlayerId: p1Player.id,
-          });
-        }
-
-        // PADDLE 2 (Right) Collision Check
-        const p2Right = WIDTH - 40;
-        const p2Left = p2Right - engine.paddleWidth;
-        const p2Top = engine.p2.y;
-        const p2Bottom = p2Top + engine.paddleHeight;
-
-        if (
-          ball.vx > 0 &&
-          ball.x + ball.radius >= p2Left &&
-          ball.x - ball.radius <= p2Right &&
-          ball.y >= p2Top - 6 &&
-          ball.y <= p2Bottom + 6
-        ) {
-          ball.x = p2Left - ball.radius;
-          const hitOffset = (ball.y - (p2Top + engine.paddleHeight / 2)) / (engine.paddleHeight / 2);
-          const maxAngle = (Math.PI / 3);
-          const bounceAngle = hitOffset * maxAngle;
-
-          ball.speed = Math.min(15, ball.speed + 0.45);
-          ball.vx = -Math.abs(ball.speed * Math.cos(bounceAngle));
-          ball.vy = ball.speed * Math.sin(bounceAngle);
-
-          pongSfx.paddleHit();
-          spawnSparks(p2Left, ball.y, '#FF007F');
-          socket.emit('game:event', {
-            type: 'PONG_HIT',
-            targetPlayerId: p2Player.id,
-          });
-        }
-
-        // GOAL SCORED: Left goal (P2 scores) or Right goal (P1 scores)
-        if (ball.x < -10) {
-          // P2 scores!
-          handleScore('p2');
-        } else if (ball.x > WIDTH + 10) {
-          // P1 scores!
-          handleScore('p1');
+        if (target.state === 'ACTIVE') {
+          engine.ball.trail.push({ x: engine.ball.x, y: engine.ball.y, alpha: 0.6 });
+          if (engine.ball.trail.length > 8) engine.ball.trail.shift();
+        } else {
+          engine.ball.trail = [];
         }
       }
 
-      // 3. RENDER BACKGROUND & CYBER GRID
+      // 1. RENDER BACKGROUND & CYBER GRID
       ctx.fillStyle = '#080a14';
       ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
@@ -415,7 +286,7 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
       ctx.arc(WIDTH / 2, HEIGHT / 2, 70, 0, Math.PI * 2);
       ctx.stroke();
 
-      // 4. RENDER BALL TRAIL & BALL
+      // 2. RENDER BALL TRAIL & BALL
       const ball = engine.ball;
       ball.trail.forEach((t) => {
         ctx.beginPath();
@@ -435,7 +306,7 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
       ctx.fill();
       ctx.restore();
 
-      // 5. RENDER PADDLES
+      // 3. RENDER PADDLES
       // Left Paddle (P1)
       ctx.save();
       ctx.fillStyle = '#00F0FF';
@@ -454,7 +325,7 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
       ctx.fill();
       ctx.restore();
 
-      // 6. RENDER PARTICLES
+      // 4. RENDER PARTICLES
       engine.particles.forEach((p) => {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
@@ -473,77 +344,8 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
     return () => cancelAnimationFrame(animId);
   }, []);
 
-  const spawnSparks = (x, y, color) => {
-    const engine = engineRef.current;
-    for (let i = 0; i < 14; i++) {
-      engine.particles.push({
-        x,
-        y,
-        vx: (Math.random() - 0.5) * 8,
-        vy: (Math.random() - 0.5) * 8,
-        color,
-        life: 1,
-      });
-    }
-  };
-
-  const handleScore = (scorer) => {
-    const engine = engineRef.current;
-    engine.active = false;
-    pongSfx.score();
-
-    const newScore = {
-      p1: scorer === 'p1' ? engine.score.p1 + 1 : engine.score.p1,
-      p2: scorer === 'p2' ? engine.score.p2 + 1 : engine.score.p2,
-    };
-    engine.score = newScore;
-    setScores(newScore);
-
-    socket.emit('game:event', {
-      type: 'PONG_SCORE',
-      score1: newScore.p1,
-      score2: newScore.p2,
-      scorer,
-    });
-
-    // Check Match Win Condition
-    if (newScore.p1 >= WINNING_SCORE || newScore.p2 >= WINNING_SCORE) {
-      const winner = newScore.p1 >= WINNING_SCORE
-        ? { id: p1Player.id, name: p1Player.name, side: 'P1 (Left)' }
-        : { id: p2Player.id, name: p2Player.name, side: 'P2 (Right)' };
-
-      setMatchWinner(winner);
-      setGameState('MATCH_OVER');
-
-      try {
-        confetti({ particleCount: 160, spread: 100, origin: { y: 0.5 } });
-      } catch (e) {}
-
-      if (onGameWin && winner.id) {
-        onGameWin({ winnerId: winner.id, winnerName: winner.name });
-      }
-
-      socket.emit('game:event', {
-        type: 'PONG_WINNER',
-        winnerId: winner.id,
-        winnerName: winner.name,
-      });
-    } else {
-      // Serve next point after brief delay
-      serveBall(scorer === 'p1' ? -1 : 1);
-      setTimeout(() => {
-        engine.active = true;
-      }, 700);
-    }
-  };
-
   const handleRematch = () => {
-    const engine = engineRef.current;
-    engine.score = { p1: 0, p2: 0 };
-    setScores({ p1: 0, p2: 0 });
-    setMatchWinner(null);
-    serveBall(1);
-    startCountdown();
+    socket.emit('pong:action', { action: 'rematch' });
   };
 
   const toggleSound = () => {

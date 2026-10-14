@@ -40,6 +40,9 @@ export default function TankController({ socket, player }) {
       socket.off('game:event', handleGameEvent);
       clearTimeout(damageFlashTimeoutRef.current);
       clearTimeout(powerupTimeoutRef.current);
+      socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'A' });
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'B' });
     };
   }, [socket]);
 

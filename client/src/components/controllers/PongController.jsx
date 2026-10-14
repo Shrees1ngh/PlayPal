@@ -126,9 +126,14 @@ export default function PongController({ socket, player }) {
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      if (buttonIntervalRef.current) clearInterval(buttonIntervalRef.current);
+      if (buttonIntervalRef.current) {
+        clearInterval(buttonIntervalRef.current);
+        buttonIntervalRef.current = null;
+      }
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'UP' });
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'DOWN' });
     };
-  }, []);
+  }, [socket]);
 
   return (
     <div

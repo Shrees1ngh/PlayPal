@@ -15,6 +15,12 @@ export default function VirtualJoystick({ onMove, color = '#00F0FF', size = 160 
     onMove?.({ x: 0, y: 0 });
   };
 
+  useEffect(() => {
+    return () => {
+      onMove?.({ x: 0, y: 0 });
+    };
+  }, []);
+
   const handlePointerDown = (e) => {
     e.preventDefault();
     if (active) return;

@@ -107,6 +107,7 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
   const [matchWinner, setMatchWinner] = useState(null);
   const [round, setRound] = useState(1);
   const [leaderboard, setLeaderboard] = useState({});
+  const roundEndTimeoutRef = useRef(null);
 
   // Game Engine State Refs
   const engineRef = useRef({
@@ -726,7 +727,8 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
           } catch (e) {}
         }
 
-        setTimeout(() => {
+        clearTimeout(roundEndTimeoutRef.current);
+        roundEndTimeoutRef.current = setTimeout(() => {
           setMatchWinner(winner);
         }, 1200);
       }
@@ -739,6 +741,7 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
     return () => {
       cancelAnimationFrame(animationFrameId);
       clearInterval(powerupInterval);
+      clearTimeout(roundEndTimeoutRef.current);
     };
   }, [round, socket]); // Notice: DOES NOT restart loop on players prop change!
 

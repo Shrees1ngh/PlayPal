@@ -14,15 +14,29 @@ export const socket = io(socketUrl, {
   timeout: 10000,
 });
 
-// Resilient ping measurement with 2.5s timeout protection
+// Resilient ping measurement with in-flight guard, timeout protection, and sample smoothing
+let isMeasuring = false;
+const pingHistory = [];
+const MAX_PING_SAMPLES = 5;
+
 export const measurePing = (callback) => {
+  if (isMeasuring || !socket.connected) {
+    if (typeof callback === 'function') {
+      const current = pingHistory.length > 0 ? pingHistory[pingHistory.length - 1] : null;
+      callback(current);
+    }
+    return;
+  }
+
+  isMeasuring = true;
   const start = Date.now();
   let completed = false;
 
   const timer = setTimeout(() => {
     if (!completed) {
       completed = true;
-      callback(null);
+      isMeasuring = false;
+      if (typeof callback === 'function') callback(null);
     }
   }, 2500);
 
@@ -30,8 +44,18 @@ export const measurePing = (callback) => {
     if (!completed) {
       completed = true;
       clearTimeout(timer);
+      isMeasuring = false;
       const latency = Math.max(1, Date.now() - start);
-      callback(latency);
+
+      pingHistory.push(latency);
+      if (pingHistory.length > MAX_PING_SAMPLES) pingHistory.shift();
+
+      // Median filter over rolling samples to insulate UI from single transient spikes
+      const sorted = [...pingHistory].sort((a, b) => a - b);
+      const median = sorted[Math.floor(sorted.length / 2)];
+
+      if (typeof callback === 'function') callback(median, latency);
     }
   });
 };
+

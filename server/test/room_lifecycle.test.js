@@ -31,6 +31,12 @@ describe('Room Lifecycle & Session Management', () => {
 
     let player = sessionToken ? room.players.get(sessionToken) : null;
     if (player) {
+      if (!player.connected) {
+        const activeCount = Array.from(room.players.values()).filter((p) => p.connected).length;
+        if (activeCount >= MAX_PLAYERS) {
+          return { success: false, error: 'Room is currently full' };
+        }
+      }
       player.socketId = socketId;
       player.connected = true;
       if (name) player.name = name.slice(0, 15);
@@ -168,4 +174,50 @@ describe('Room Lifecycle & Session Management', () => {
     assert.equal(joinB.reconnected, false, 'Should treat as new player in Room B');
     assert.notEqual(joinB.player.id, tokenA, 'Should generate new session token for Room B');
   });
+
+  test('REGRESSION: Enforces room capacity on reconnection when active slots were filled', () => {
+    const { roomCode, room } = createRoom();
+
+    // Fill room with 6 players
+    const tokens = [];
+    for (let i = 1; i <= MAX_PLAYERS; i++) {
+      const res = joinRoom(roomCode, null, `P${i}`, '🚀', `sock-${i}`);
+      tokens.push(res.player.id);
+    }
+    assert.equal(room.players.size, 6);
+
+    // P1 disconnects
+    const p1 = room.players.get(tokens[0]);
+    p1.connected = false;
+
+    // P7 joins and claims the vacant active slot
+    const p7Join = joinRoom(roomCode, null, 'P7', '⚡', 'sock-7');
+    assert.equal(p7Join.success, true);
+
+    // Active count is now 6 (P2-P7). P1 tries to reconnect
+    const p1Reconnect = joinRoom(roomCode, tokens[0], 'P1', '🚀', 'sock-1-new');
+    assert.equal(p1Reconnect.success, false, 'Should reject reconnection when active capacity is full');
+    assert.match(p1Reconnect.error, /full/i);
+    assert.equal(p1.connected, false, 'P1 should remain disconnected');
+  });
+
+  test('REGRESSION: Prunes expired disconnected player after grace period and re-allocates index', () => {
+    const { roomCode, room } = createRoom();
+
+    const p1 = joinRoom(roomCode, null, 'P1', '🚀', 'sock-1').player;
+    const p2 = joinRoom(roomCode, null, 'P2', '⚡', 'sock-2').player;
+
+    assert.equal(p1.playerIndex, 1);
+    assert.equal(p2.playerIndex, 2);
+
+    // Simulate P1 disconnecting and grace period expiring
+    p1.connected = false;
+    room.players.delete(p1.id); // Pruned from room
+
+    // Next player to join should take P1's vacated index 1
+    const p3 = joinRoom(roomCode, null, 'P3', '🦖', 'sock-3').player;
+    assert.equal(p3.playerIndex, 1, 'Index 1 should be re-allocated after P1 is pruned');
+    assert.equal(room.players.size, 2);
+  });
 });
+

@@ -139,3 +139,129 @@ describe('Pong Arena Physics & Rules Engine', () => {
   });
 });
 
+import { PongEngine } from '../src/pong_engine.js';
+
+describe('Server-Authoritative PongEngine Live Simulation', () => {
+  test('Initializes with COUNTDOWN state and broadcasts initial sync snapshot', () => {
+    const snapshots = [];
+    const players = new Map([
+      ['p1-token', { id: 'p1-token', playerIndex: 1, name: 'Alice' }],
+      ['p2-token', { id: 'p2-token', playerIndex: 2, name: 'Bob' }],
+    ]);
+
+    const engine = new PongEngine(
+      'ROOM1',
+      (event, data) => snapshots.push({ event, data }),
+      players
+    );
+
+    assert.equal(engine.state, 'COUNTDOWN');
+    assert.equal(engine.countdown, 3);
+    assert.equal(engine.scores.p1, 0);
+    assert.equal(engine.scores.p2, 0);
+    assert.equal(engine.winner, null);
+
+    // One tick emits initial snapshot
+    engine.tick();
+    assert.ok(snapshots.length >= 1);
+    const snap = snapshots[snapshots.length - 1].data;
+    assert.equal(snap.state, 'COUNTDOWN');
+    assert.equal(snap.scores.p1, 0);
+    assert.equal(snap.scores.p2, 0);
+
+    engine.destroy();
+  });
+
+  test('Routes inputs strictly to assigned paddles and rejects unauthorized players', () => {
+    const snapshots = [];
+    const players = new Map([
+      ['p1-token', { id: 'p1-token', playerIndex: 1, name: 'Alice' }],
+      ['p2-token', { id: 'p2-token', playerIndex: 2, name: 'Bob' }],
+    ]);
+
+    const engine = new PongEngine('ROOM1', () => {}, players);
+
+    // Valid Player 1 input
+    engine.handleInput({ playerIndex: 1, type: 'PADDLE_MOVE', y: 0.1 });
+    assert.ok(engine.p1.targetY < 100);
+    assert.equal(engine.p2.targetY, 245); // P2 untouched
+
+    // Valid Player 2 input
+    engine.handleInput({ playerIndex: 2, type: 'PADDLE_MOVE', y: 0.9 });
+    assert.ok(engine.p2.targetY > 400);
+
+    // Unauthorized input (Player 3 or spectator)
+    const prevP1Target = engine.p1.targetY;
+    const prevP2Target = engine.p2.targetY;
+    engine.handleInput({ playerIndex: 3, type: 'PADDLE_MOVE', y: 0.5 });
+    assert.equal(engine.p1.targetY, prevP1Target);
+    assert.equal(engine.p2.targetY, prevP2Target);
+
+    engine.destroy();
+  });
+
+  test('Simulates paddle bounce, speed acceleration, and discrete event tags', () => {
+    const players = new Map([
+      ['p1-token', { id: 'p1-token', playerIndex: 1, name: 'Alice' }],
+      ['p2-token', { id: 'p2-token', playerIndex: 2, name: 'Bob' }],
+    ]);
+
+    const engine = new PongEngine('ROOM1', () => {}, players);
+    engine.state = 'ACTIVE';
+
+    // Position ball approaching P1 paddle (x = 40 + 16 = 56)
+    engine.p1.y = 245;
+    engine.p1.targetY = 245;
+    engine.ball.x = 60;
+    engine.ball.y = 280;
+    engine.ball.vx = -8;
+    engine.ball.vy = 0;
+    engine.ball.speed = 8;
+
+    engine.tick();
+
+    // Ball should bounce to the right (vx > 0) with increased speed
+    assert.ok(engine.ball.vx > 0, 'Ball should reflect to the right after paddle hit');
+    assert.ok(engine.ball.speed > 8, 'Speed should accelerate on rally hit');
+
+    engine.destroy();
+  });
+
+  test('Scores goal on left boundary crossing and declares winner at WINNING_SCORE', () => {
+    const snapshots = [];
+    const players = new Map([
+      ['p1-token', { id: 'p1-token', playerIndex: 1, name: 'Alice' }],
+      ['p2-token', { id: 'p2-token', playerIndex: 2, name: 'Bob' }],
+    ]);
+
+    const engine = new PongEngine('ROOM1', (event, data) => snapshots.push(data), players);
+    engine.state = 'ACTIVE';
+    engine.scores = { p1: 4, p2: 0 };
+
+    // Ball crosses right goal (x > 1000 + 10) -> P1 scores 5th point
+    engine.ball.x = 1015;
+    engine.ball.vx = 8;
+
+    engine.tick();
+
+    assert.equal(engine.scores.p1, 5);
+    assert.equal(engine.state, 'MATCH_OVER');
+    assert.equal(engine.winner, 'p1');
+
+    const lastSnap = snapshots[snapshots.length - 1];
+    assert.equal(lastSnap.state, 'MATCH_OVER');
+    assert.equal(lastSnap.winner, 'p1');
+    assert.equal(lastSnap.event?.type, 'MATCH_WIN');
+
+    // Rematch action resets match state cleanly
+    engine.handleAction('rematch');
+    assert.equal(engine.scores.p1, 0);
+    assert.equal(engine.scores.p2, 0);
+    assert.equal(engine.winner, null);
+    assert.equal(engine.state, 'COUNTDOWN');
+
+    engine.destroy();
+  });
+});
+
+

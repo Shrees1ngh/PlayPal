@@ -174,8 +174,9 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
   // Check if all connected players have answered
   useEffect(() => {
     if (phase !== 'QUESTION' || matchQuestions.length === 0) return;
+    const activePlayers = players.filter((p) => p.connected !== false);
     const answeredCount = Object.keys(playerAnswers).length;
-    if (answeredCount >= players.length && players.length > 0) {
+    if (answeredCount >= activePlayers.length && activePlayers.length > 0) {
       clearInterval(timerRef.current);
       handleTimeUp();
     }
@@ -188,31 +189,37 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
     const currentQ = matchQuestions[currentQIndex];
     if (!currentQ) return;
 
-    // Calculate score points
+    // Calculate score points with functional state updaters
     const results = {};
-    const newScores = { ...scores };
-    const newStreaks = { ...streaks };
 
-    players.forEach((p) => {
-      const ans = playerAnswers[p.id];
-      if (ans && ans.optionIndex === currentQ.correct) {
-        // Fast answer = higher points: up to 1000 pts
-        const speedBonus = Math.max(200, Math.round(1000 * ((QUESTION_DURATION - ans.timeTaken) / QUESTION_DURATION)));
-        const streak = (newStreaks[p.id] || 0) + 1;
-        newStreaks[p.id] = streak;
-        const streakBonus = streak > 1 ? (streak - 1) * 100 : 0;
-        const totalPoints = speedBonus + streakBonus;
+    setScores((prevScores) => {
+      const newScores = { ...prevScores };
+      setStreaks((prevStreaks) => {
+        const newStreaks = { ...prevStreaks };
 
-        newScores[p.id] = (newScores[p.id] || 0) + totalPoints;
-        results[p.id] = { correct: true, points: totalPoints, streak };
-      } else {
-        newStreaks[p.id] = 0;
-        results[p.id] = { correct: false, points: 0, streak: 0 };
-      }
+        players.forEach((p) => {
+          const ans = playerAnswers[p.id];
+          if (ans && ans.optionIndex === currentQ.correct) {
+            // Fast answer = higher points: up to 1000 pts
+            const speedBonus = Math.max(200, Math.round(1000 * ((QUESTION_DURATION - ans.timeTaken) / QUESTION_DURATION)));
+            const streak = (newStreaks[p.id] || 0) + 1;
+            newStreaks[p.id] = streak;
+            const streakBonus = streak > 1 ? (streak - 1) * 100 : 0;
+            const totalPoints = speedBonus + streakBonus;
+
+            newScores[p.id] = (newScores[p.id] || 0) + totalPoints;
+            results[p.id] = { correct: true, points: totalPoints, streak };
+          } else {
+            newStreaks[p.id] = 0;
+            results[p.id] = { correct: false, points: 0, streak: 0 };
+          }
+        });
+
+        return newStreaks;
+      });
+
+      return newScores;
     });
-
-    setScores(newScores);
-    setStreaks(newStreaks);
 
     // Broadcast results to phone controllers
     socket.emit('game:event', {
@@ -266,6 +273,7 @@ export default function QuizGame({ players, socket, onBackToLobby, onGameWin }) 
   };
 
   const handleRestartMatch = () => {
+    clearInterval(timerRef.current);
     timeUpLockRef.current = false;
     const shuffled = [...TRIVIA_BANK].sort(() => 0.5 - Math.random()).slice(0, 5);
     setMatchQuestions(shuffled);

@@ -23,6 +23,8 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
 
   const roundTimerRef = useRef(null);
   const hintTimerRef = useRef(null);
+  const roundEndingRef = useRef(false);
+  const roundTransitionTimeoutRef = useRef(null);
   const stateRef = useRef({ gameState: 'IDLE', currentWord: '', drawerId: null });
   const timeLeftRef = useRef(timeLeft);
   timeLeftRef.current = timeLeft;
@@ -154,6 +156,8 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
 
   // Start new round
   const startNewRound = () => {
+    roundEndingRef.current = false;
+    clearTimeout(roundTransitionTimeoutRef.current);
     clearHostCanvas();
     setGuesses([]);
     setRoundWinners([]);
@@ -240,6 +244,9 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
   };
 
   const endRound = (reason) => {
+    if (roundEndingRef.current) return;
+    roundEndingRef.current = true;
+
     clearInterval(roundTimerRef.current);
     setGameState('ROUND_RESULT');
 
@@ -249,7 +256,9 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
       reason,
     });
 
-    setTimeout(() => {
+    clearTimeout(roundTransitionTimeoutRef.current);
+    roundTransitionTimeoutRef.current = setTimeout(() => {
+      roundEndingRef.current = false;
       if (round < players.length * 2) {
         setRound((r) => r + 1);
         setDrawerIndex((d) => d + 1);
@@ -268,6 +277,10 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
   };
 
   const resetMatch = () => {
+    roundEndingRef.current = false;
+    clearTimeout(roundTransitionTimeoutRef.current);
+    clearInterval(roundTimerRef.current);
+    clearInterval(hintTimerRef.current);
     setRound(1);
     setDrawerIndex(0);
     const initialScores = {};
@@ -281,6 +294,7 @@ export default function DrawGame({ players, socket, onBackToLobby, onGameWin }) 
     return () => {
       clearInterval(roundTimerRef.current);
       clearInterval(hintTimerRef.current);
+      clearTimeout(roundTransitionTimeoutRef.current);
     };
   }, []);
 

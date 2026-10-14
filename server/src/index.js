@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { PongEngine } from './pong_engine.js';
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS_PER_ROOM = 6;
@@ -111,6 +112,14 @@ function toPublicPlayer(p) {
   };
 }
 
+// Helper to broadcast an event to all connected displays of a room
+function broadcastToDisplays(room, event, data) {
+  if (!room || !room.displaySockets) return;
+  for (const displayId of room.displaySockets) {
+    io.to(displayId).emit(event, data);
+  }
+}
+
 // Config endpoint for client
 app.get('/api/config', (req, res) => {
   res.json({
@@ -125,9 +134,9 @@ app.get('/api/health', (req, res) => {
 });
 
 io.on('connection', (socket) => {
-  // --- HOST HANDLERS ---
+  // --- HOST / DISPLAY HANDLERS ---
   
-  // Create or Reclaim existing host room
+  // Create or Reclaim existing host room (Owner role)
   socket.on('room:create', ({ hostToken, roomCode: requestedCode } = {}, callback) => {
     // Check if host is re-claiming an existing room during refresh or reconnect
     if (requestedCode && hostToken && rooms.has(requestedCode)) {
@@ -139,18 +148,25 @@ io.on('connection', (socket) => {
           existingRoom.destroyTimeout = null;
         }
 
-        existingRoom.hostSocketId = socket.id;
+        existingRoom.ownerSocketId = socket.id;
+        existingRoom.hostSocketId = socket.id; // backward-compatibility
+        if (!existingRoom.displaySockets) {
+          existingRoom.displaySockets = new Set();
+        }
+        existingRoom.displaySockets.add(socket.id);
+
         socketToRoom.set(socket.id, requestedCode);
-        socketToMeta.set(socket.id, { role: 'host' });
+        socketToMeta.set(socket.id, { role: 'display', isOwner: true });
         socket.join(requestedCode);
 
-        console.log(`[HOST RECLAIMED] Room ${requestedCode} re-linked to socket ${socket.id}`);
+        console.log(`[HOST RECLAIMED] Room ${requestedCode} re-linked to owner socket ${socket.id}`);
 
         if (typeof callback === 'function') {
           callback({
             success: true,
             roomCode: requestedCode,
             hostToken: existingRoom.hostToken,
+            isOwner: true,
             lanIp: getLanIp(),
             activeGame: existingRoom.activeGame,
             players: Array.from(existingRoom.players.values()).map(toPublicPlayer)
@@ -168,25 +184,29 @@ io.on('connection', (socket) => {
     const newRoom = {
       code: roomCode,
       hostToken: newHostToken,
-      hostSocketId: socket.id,
+      ownerSocketId: socket.id,
+      hostSocketId: socket.id, // backward-compatibility
+      displaySockets: new Set([socket.id]),
       createdAt: Date.now(),
       activeGame: 'lobby',
       destroyTimeout: null,
-      players: new Map() // sessionId -> PlayerObj
+      players: new Map(), // sessionId -> PlayerObj
+      pong: null
     };
 
     rooms.set(roomCode, newRoom);
     socketToRoom.set(socket.id, roomCode);
-    socketToMeta.set(socket.id, { role: 'host' });
+    socketToMeta.set(socket.id, { role: 'display', isOwner: true });
     socket.join(roomCode);
 
-    console.log(`[ROOM CREATED] Code: ${roomCode} | Host: ${socket.id} | LAN IP: ${lanIp}`);
+    console.log(`[ROOM CREATED] Code: ${roomCode} | Owner Display: ${socket.id} | LAN IP: ${lanIp}`);
 
     if (typeof callback === 'function') {
       callback({
         success: true,
         roomCode,
         hostToken: newHostToken,
+        isOwner: true,
         lanIp,
         activeGame: newRoom.activeGame,
         players: []
@@ -194,11 +214,50 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Secondary display joining an existing room by roomCode
+  socket.on('room:join_display', ({ roomCode } = {}, callback) => {
+    const cleanCode = typeof roomCode === 'string' ? roomCode.toUpperCase().trim() : '';
+    const room = rooms.get(cleanCode);
+
+    if (!room) {
+      if (typeof callback === 'function') {
+        callback({ success: false, error: 'Room not found. Check the code on the host screen.' });
+      }
+      return;
+    }
+
+    if (!room.displaySockets) {
+      room.displaySockets = new Set();
+    }
+    room.displaySockets.add(socket.id);
+
+    socketToRoom.set(socket.id, cleanCode);
+    socketToMeta.set(socket.id, { role: 'display', isOwner: false });
+    socket.join(cleanCode);
+
+    console.log(`[SECONDARY DISPLAY JOINED] Socket ${socket.id} joined Room ${cleanCode} (Total displays: ${room.displaySockets.size})`);
+
+    if (typeof callback === 'function') {
+      callback({
+        success: true,
+        roomCode: cleanCode,
+        isOwner: false,
+        lanIp: getLanIp(),
+        activeGame: room.activeGame,
+        players: Array.from(room.players.values()).map(toPublicPlayer)
+      });
+    }
+  });
+
   socket.on('room:set_game', ({ gameId }, callback) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (!room || room.hostSocketId !== socket.id) {
-      if (typeof callback === 'function') callback({ success: false, error: 'Not host or room not found' });
+    const meta = socketToMeta.get(socket.id);
+
+    // Only authorized room owner can change game mode
+    const isOwner = meta?.isOwner || room?.ownerSocketId === socket.id || room?.hostSocketId === socket.id;
+    if (!room || !isOwner) {
+      if (typeof callback === 'function') callback({ success: false, error: 'Not room owner or room not found' });
       return;
     }
 
@@ -209,18 +268,56 @@ io.on('connection', (socket) => {
       return;
     }
 
+    // If leaving pong, destroy active pong simulation
+    if (room.activeGame === 'pong' && gameId !== 'pong' && room.pong) {
+      room.pong.destroy();
+      room.pong = null;
+    }
+
     room.activeGame = gameId;
     console.log(`[GAME SWITCH] Room ${roomCode} set to ${gameId}`);
+
+    // If launching pong, instantiate authoritative PongEngine
+    if (gameId === 'pong') {
+      if (room.pong) room.pong.destroy();
+      room.pong = new PongEngine(
+        roomCode,
+        (event, data) => broadcastToDisplays(room, event, data),
+        room.players,
+        (event, data) => io.to(roomCode).emit(event, data)
+      );
+    }
     
-    // Broadcast to all controllers in room
+    // Broadcast to all controllers and displays in room
     io.to(roomCode).emit('game:changed', { gameId });
     if (typeof callback === 'function') callback({ success: true, activeGame: gameId });
+  });
+
+  socket.on('pong:action', ({ action } = {}) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (room?.pong) {
+      room.pong.handleAction(action);
+    }
+  });
+
+  socket.on('pong:input', (data) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    if (room?.pong && data) {
+      room.pong.handleInput(data);
+    }
   });
 
   socket.on('game:event', (payload) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (!room || room.hostSocketId !== socket.id || !payload || typeof payload !== 'object') return;
+    if (!room || !payload || typeof payload !== 'object') return;
+
+    // Verify socket is an authorized display in this room
+    if (!room.displaySockets || !room.displaySockets.has(socket.id)) {
+      if (room.hostSocketId !== socket.id && room.ownerSocketId !== socket.id) return;
+    }
 
     // If targeted to a specific player (e.g. TANK_HIT or TANK_POWERUP)
     if (payload.targetPlayerId) {
@@ -231,17 +328,24 @@ io.on('connection', (socket) => {
       }
     }
 
-    // Otherwise broadcast to entire room
+    // Otherwise broadcast to entire room (controllers + displays)
     io.to(roomCode).emit('game:event', payload);
   });
 
   socket.on('room:kick_player', ({ targetPlayerId }) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (!room || room.hostSocketId !== socket.id) return;
+    const meta = socketToMeta.get(socket.id);
+    const isOwner = meta?.isOwner || room?.ownerSocketId === socket.id || room?.hostSocketId === socket.id;
+    if (!room || !isOwner) return;
 
     const player = room.players.get(targetPlayerId);
     if (!player) return;
+
+    if (player.disconnectTimeout) {
+      clearTimeout(player.disconnectTimeout);
+      player.disconnectTimeout = null;
+    }
 
     if (player.socketId) {
       io.to(player.socketId).emit('room:kicked', { message: 'You were kicked from the room by the host.' });
@@ -257,7 +361,7 @@ io.on('connection', (socket) => {
     console.log(`[PLAYER KICKED] ${player.name} from Room ${roomCode}`);
 
     const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-    io.to(room.hostSocketId).emit('room:players_updated', {
+    broadcastToDisplays(room, 'room:players_updated', {
       players: publicPlayerList,
       event: 'kick',
     });
@@ -280,6 +384,23 @@ io.on('connection', (socket) => {
     let player = sessionToken ? room.players.get(sessionToken) : null;
 
     if (player) {
+      // If reconnecting an inactive session, ensure active room capacity is not exceeded
+      if (!player.connected) {
+        const activeCount = Array.from(room.players.values()).filter(p => p.connected).length;
+        if (activeCount >= MAX_PLAYERS_PER_ROOM) {
+          if (typeof callback === 'function') {
+            callback({ success: false, error: `Room is currently full (max ${MAX_PLAYERS_PER_ROOM} active players).` });
+          }
+          return;
+        }
+      }
+
+      // Clear scheduled disconnect grace period timeout
+      if (player.disconnectTimeout) {
+        clearTimeout(player.disconnectTimeout);
+        player.disconnectTimeout = null;
+      }
+
       player.socketId = socket.id;
       player.connected = true;
       if (name && typeof name === 'string' && name.trim()) {
@@ -332,9 +453,9 @@ io.on('connection', (socket) => {
     socketToMeta.set(socket.id, { role: 'player', sessionId: player.id, playerIndex: player.playerIndex });
     socket.join(cleanCode);
 
-    // Notify host screen with sanitized public player DTOs
+    // Notify all room displays with sanitized public player DTOs
     const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-    io.to(room.hostSocketId).emit('room:players_updated', {
+    broadcastToDisplays(room, 'room:players_updated', {
       players: publicPlayerList,
       event: 'join',
       targetPlayer: toPublicPlayer(player)
@@ -353,7 +474,7 @@ io.on('connection', (socket) => {
 
   // Low latency controller input forwarder with strict rate limiting & bounds validation
   socket.on('controller:input', (inputData) => {
-    if (isRateLimited(socket.id, 75)) return; // Drop excessive spam
+    if (isRateLimited(socket.id, 100)) return; // Drop excessive spam
 
     const meta = socketToMeta.get(socket.id);
     if (!meta || meta.role !== 'player' || !inputData || typeof inputData !== 'object') return;
@@ -438,7 +559,13 @@ io.on('connection', (socket) => {
       serverTimestamp: Date.now()
     };
 
-    io.to(room.hostSocketId).emit('controller:input', verifiedEvent);
+    // Forward to Pong server engine if active in Phase 2
+    if (room.pong && typeof room.pong.handleInput === 'function') {
+      room.pong.handleInput(verifiedEvent);
+    }
+
+    // Broadcast to all connected displays in this room
+    broadcastToDisplays(room, 'controller:input', verifiedEvent);
   });
 
   // Ping / latency measurement (rate limited)
@@ -464,53 +591,106 @@ io.on('connection', (socket) => {
 
     const room = rooms.get(roomCode);
 
-    if (meta?.role === 'host') {
-      console.log(`[HOST DISCONNECTED] Room ${roomCode} entered 90s grace period.`);
-      io.to(roomCode).emit('room:host_disconnected', { message: 'Host disconnected. Waiting for reconnect...' });
+    if (meta?.role === 'display' || meta?.role === 'host') {
+      if (room.displaySockets) {
+        room.displaySockets.delete(socket.id);
+      }
 
-      // Clean up room after 90 seconds if host doesn't re-link
-      if (room.destroyTimeout) clearTimeout(room.destroyTimeout);
-      room.destroyTimeout = setTimeout(() => {
-        if (rooms.get(roomCode)?.hostSocketId === socket.id) {
-          rooms.delete(roomCode);
-          console.log(`[ROOM DELETED] Cleaned up inactive room ${roomCode}`);
+      const wasOwner = meta.isOwner || room.ownerSocketId === socket.id || room.hostSocketId === socket.id;
+
+      if (wasOwner) {
+        console.log(`[HOST OWNER DISCONNECTED] Room ${roomCode} entered 90s grace period.`);
+        io.to(roomCode).emit('room:host_disconnected', { message: 'Host disconnected. Waiting for reconnect...' });
+
+        // Clean up room after 90 seconds if owner doesn't re-link
+        if (room.destroyTimeout) clearTimeout(room.destroyTimeout);
+        room.destroyTimeout = setTimeout(() => {
+          const targetRoom = rooms.get(roomCode);
+          if (targetRoom && (targetRoom.ownerSocketId === socket.id || targetRoom.hostSocketId === socket.id)) {
+            // Clean up pong engine if active
+            if (targetRoom.pong && typeof targetRoom.pong.destroy === 'function') {
+              targetRoom.pong.destroy();
+            }
+            // Clear any pending player disconnect timeouts
+            for (const p of targetRoom.players.values()) {
+              if (p.disconnectTimeout) clearTimeout(p.disconnectTimeout);
+            }
+            rooms.delete(roomCode);
+            console.log(`[ROOM DELETED] Cleaned up inactive room ${roomCode}`);
+          }
+        }, 90000);
+      } else {
+        console.log(`[SECONDARY DISPLAY DISCONNECTED] Socket ${socket.id} left Room ${roomCode} (Remaining displays: ${room.displaySockets?.size || 0})`);
+        // If all displays have disconnected and owner is also disconnected, start room destroy timer
+        if ((!room.displaySockets || room.displaySockets.size === 0) && !room.destroyTimeout) {
+          room.destroyTimeout = setTimeout(() => {
+            const targetRoom = rooms.get(roomCode);
+            if (targetRoom && (!targetRoom.displaySockets || targetRoom.displaySockets.size === 0)) {
+              if (targetRoom.pong && typeof targetRoom.pong.destroy === 'function') {
+                targetRoom.pong.destroy();
+              }
+              for (const p of targetRoom.players.values()) {
+                if (p.disconnectTimeout) clearTimeout(p.disconnectTimeout);
+              }
+              rooms.delete(roomCode);
+              console.log(`[ROOM DELETED] Cleaned up empty room ${roomCode}`);
+            }
+          }, 90000);
         }
-      }, 90000);
-
+      }
     } else if (meta?.role === 'player') {
       const player = room.players.get(meta.sessionId);
       if (player && player.socketId === socket.id) {
         player.connected = false;
         console.log(`[PLAYER DISCONNECTED] ${player.name} (P${player.playerIndex}) from Room ${roomCode}`);
 
-        // Wipe any stale held buttons or movement on host
-        io.to(room.hostSocketId).emit('controller:input', {
+        // Wipe any stale held buttons or movement on all displays
+        broadcastToDisplays(room, 'controller:input', {
           type: 'JOYSTICK',
           x: 0,
           y: 0,
           playerId: player.id,
           playerIndex: player.playerIndex
         });
-        io.to(room.hostSocketId).emit('controller:input', {
+        broadcastToDisplays(room, 'controller:input', {
           type: 'BTN_UP',
           btn: 'A',
           playerId: player.id,
           playerIndex: player.playerIndex
         });
-        io.to(room.hostSocketId).emit('controller:input', {
+        broadcastToDisplays(room, 'controller:input', {
           type: 'BTN_UP',
           btn: 'B',
           playerId: player.id,
           playerIndex: player.playerIndex
         });
 
-        // Broadcast updated roster to host
+        // Broadcast updated roster to all displays
         const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-        io.to(room.hostSocketId).emit('room:players_updated', {
+        broadcastToDisplays(room, 'room:players_updated', {
           players: publicPlayerList,
           event: 'leave',
           targetPlayer: toPublicPlayer(player)
         });
+
+        // Start 60-second player disconnect grace period
+        if (player.disconnectTimeout) clearTimeout(player.disconnectTimeout);
+        player.disconnectTimeout = setTimeout(() => {
+          const currentRoom = rooms.get(roomCode);
+          if (currentRoom && currentRoom.players.has(player.id)) {
+            const p = currentRoom.players.get(player.id);
+            if (!p.connected) {
+              currentRoom.players.delete(player.id);
+              console.log(`[PLAYER PRUNED] Pruned expired disconnected player ${p.name} (P${p.playerIndex}) from Room ${roomCode}`);
+              const updatedList = Array.from(currentRoom.players.values()).map(toPublicPlayer);
+              broadcastToDisplays(currentRoom, 'room:players_updated', {
+                players: updatedList,
+                event: 'prune',
+                targetPlayer: toPublicPlayer(p)
+              });
+            }
+          }
+        }, 60000);
       }
     }
 

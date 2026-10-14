@@ -1,7 +1,15 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import VirtualJoystick from '../VirtualJoystick';
 
 export default function PlaygroundController({ socket, player }) {
+  useEffect(() => {
+    return () => {
+      socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'A' });
+      socket.emit('controller:input', { type: 'BTN_UP', btn: 'B' });
+    };
+  }, [socket]);
+
   const sendJoystickMove = ({ x, y }) => {
     socket.emit('controller:input', { type: 'JOYSTICK', x, y });
   };

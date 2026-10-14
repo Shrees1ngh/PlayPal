@@ -82,6 +82,9 @@ export default function DrawController({ socket, player }) {
     const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
 
     const p0 = lastPointRef.current;
+    const dist = Math.hypot(x - p0.x, y - p0.y);
+    if (dist < 0.002) return;
+
     drawLocalLine(p0.x, p0.y, x, y, selectedColor, brushSize);
 
     socket.emit('controller:input', {

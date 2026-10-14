@@ -3,7 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { socket, measurePing } from '../socket';
 import { GAMES, getGameById } from '../games/registry';
 import sfx from '../utils/sfx';
-import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X, Volume2, VolumeX, Crown, RotateCcw, Maximize2, Minimize2, Info, HelpCircle, FastForward } from 'lucide-react';
+import { Users, Wifi, Play, Sparkles, Gamepad2, Zap, Copy, Check, ExternalLink, Crosshair, X, Volume2, VolumeX, Crown, RotateCcw, Maximize2, Minimize2, Info, HelpCircle, FastForward, Monitor } from 'lucide-react';
 
 export default function HostScreen() {
   const [roomCode, setRoomCode] = useState('');
@@ -13,6 +13,11 @@ export default function HostScreen() {
   const [hostPing, setHostPing] = useState(null);
   const [copied, setCopied] = useState(false);
   const [serverStatus, setServerStatus] = useState('connecting');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [isOwner, setIsOwner] = useState(true);
+  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [joinInputCode, setJoinInputCode] = useState('');
+  const [joinError, setJoinError] = useState('');
   const [isMuted, setIsMuted] = useState(() => sfx.isMuted());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [selectedGameForInfo, setSelectedGameForInfo] = useState(null);
@@ -31,9 +36,10 @@ export default function HostScreen() {
     // 1. Fetch server config for detected LAN IP (preserves local dev, avoids mixed-content on HTTPS)
     const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
     const isLocalhostEnv = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    const serverUrl = import.meta.env.VITE_SOCKET_URL
+    const rawServerUrl = import.meta.env.VITE_SOCKET_URL
       ? import.meta.env.VITE_SOCKET_URL
       : (isLocalhostEnv ? `http://${window.location.hostname}:3001` : '');
+    const serverUrl = rawServerUrl.replace(/\/+$/, '');
 
     if (serverUrl || !isHttps) {
       fetch(`${serverUrl}/api/config`)
@@ -44,16 +50,41 @@ export default function HostScreen() {
         .catch(() => {});
     }
 
-    // 2. Create or reclaim existing room on socket
+    // 2. Create or reclaim existing room on socket, or join as secondary display
     const setupRoom = () => {
+      const urlParams = new URLSearchParams(window.location.search);
+      const requestedRoom = (urlParams.get('room') || urlParams.get('roomCode') || '').toUpperCase().trim();
       const savedToken = sessionStorage.getItem('playpal_host_token');
       const savedRoom = sessionStorage.getItem('playpal_host_room');
 
+      // If URL explicitly requests a specific room code that differs from our saved host room:
+      if (requestedRoom && requestedRoom !== savedRoom) {
+        socket.emit('room:join_display', { roomCode: requestedRoom }, (res) => {
+          if (res?.success) {
+            setRoomCode(res.roomCode);
+            setIsOwner(false);
+            if (res.lanIp) setLanIp(res.lanIp);
+            if (res.players) {
+              setPlayers(res.players);
+              prevPlayerCountRef.current = res.players.length;
+            }
+            if (res.activeGame) setActiveGame(res.activeGame);
+            setServerStatus('connected');
+          } else {
+            setServerStatus('error');
+            setErrorMessage(res?.error || 'Room not found.');
+          }
+        });
+        return;
+      }
+
+      // Otherwise create or reclaim room as owner
       socket.emit('room:create', { hostToken: savedToken, roomCode: savedRoom }, (res) => {
         if (res?.success) {
           sessionStorage.setItem('playpal_host_token', res.hostToken);
           sessionStorage.setItem('playpal_host_room', res.roomCode);
           setRoomCode(res.roomCode);
+          setIsOwner(res.isOwner !== false);
           if (res.lanIp) setLanIp(res.lanIp);
           if (res.players) {
             setPlayers(res.players);
@@ -80,7 +111,12 @@ export default function HostScreen() {
       setPlayers(updatedPlayers);
     });
 
-    // 4. Ping ticker
+    // 4. Synchronize game switches across all displays and controllers
+    socket.on('game:changed', ({ gameId }) => {
+      setActiveGame(gameId);
+    });
+
+    // 5. Ping ticker
     const pingInterval = setInterval(() => {
       if (socket.connected) {
         measurePing((latency) => setHostPing(latency));
@@ -90,6 +126,7 @@ export default function HostScreen() {
     return () => {
       socket.off('connect', setupRoom);
       socket.off('room:players_updated');
+      socket.off('game:changed');
       clearInterval(pingInterval);
     };
   }, []);
@@ -241,6 +278,39 @@ export default function HostScreen() {
             </span>
           </div>
 
+          {/* Secondary Display Indicator or Switcher */}
+          {!isOwner ? (
+            <div
+              className="glass-panel"
+              style={{
+                padding: '6px 14px',
+                background: 'rgba(0, 240, 255, 0.12)',
+                border: '1px solid var(--neon-cyan)',
+                color: 'var(--neon-cyan)',
+                fontSize: '0.82rem',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Monitor size={15} /> SYNCED SECONDARY DISPLAY
+            </div>
+          ) : null}
+
+          <button
+            onClick={() => {
+              setJoinInputCode('');
+              setJoinError('');
+              setShowJoinModal(true);
+            }}
+            className="arcade-btn arcade-btn-secondary"
+            style={{ padding: '8px 14px', fontSize: '0.85rem' }}
+            title="Join an existing room as a synchronized secondary display"
+          >
+            <Monitor size={16} /> {isOwner ? 'Connect Secondary Screen' : 'Switch Room'}
+          </button>
+
           <a
             href={`/controller?room=${roomCode}&player=${players.length + 1}`}
             target="_blank"
@@ -255,11 +325,40 @@ export default function HostScreen() {
 
       {/* Main Content View */}
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-        {activeGame !== 'lobby' && (() => {
+        {serverStatus === 'error' && (
+          <div
+            className="glass-panel glow-pink"
+            style={{
+              padding: '24px 32px',
+              borderRadius: 20,
+              maxWidth: 500,
+              margin: '60px auto',
+              textAlign: 'center',
+              border: '2px solid var(--neon-pink)',
+            }}
+          >
+            <h3 style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--neon-pink)', marginBottom: 12 }}>
+              Connection Error
+            </h3>
+            <p style={{ color: 'var(--text-muted)', marginBottom: 20 }}>
+              {errorMessage || 'Failed to connect to room. Please check the room code and try again.'}
+            </p>
+            <button
+              className="arcade-btn"
+              onClick={() => {
+                window.location.href = '/host';
+              }}
+            >
+              Create New Room
+            </button>
+          </div>
+        )}
+
+        {serverStatus !== 'error' && activeGame !== 'lobby' && (() => {
           const game = getGameById(activeGame);
           if (!game) return null;
           const Component = game.HostComponent;
-          return <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} />;
+          return <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} isOwner={isOwner} />;
         })()}
 
         {activeGame === 'lobby' && (
@@ -459,24 +558,26 @@ export default function HostScreen() {
                             </div>
                           </div>
 
-                          <button
-                            onClick={() => socket.emit('room:kick_player', { targetPlayerId: p.id })}
-                            title={`Remove ${p.name}`}
-                            style={{
-                              background: 'rgba(255, 0, 85, 0.08)',
-                              border: '1px solid rgba(255, 0, 85, 0.2)',
-                              color: 'var(--text-muted)',
-                              cursor: 'pointer',
-                              padding: '4px 6px',
-                              borderRadius: 8,
-                              display: 'flex',
-                              alignItems: 'center',
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--neon-pink)')}
-                            onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
-                          >
-                            <X size={14} />
-                          </button>
+                          {isOwner && (
+                            <button
+                              onClick={() => socket.emit('room:kick_player', { targetPlayerId: p.id })}
+                              title={`Remove ${p.name}`}
+                              style={{
+                                background: 'rgba(255, 0, 85, 0.08)',
+                                border: '1px solid rgba(255, 0, 85, 0.2)',
+                                color: 'var(--text-muted)',
+                                cursor: 'pointer',
+                                padding: '4px 6px',
+                                borderRadius: 8,
+                                display: 'flex',
+                                alignItems: 'center',
+                              }}
+                              onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--neon-pink)')}
+                              onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}
+                            >
+                              <X size={14} />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -641,20 +742,36 @@ export default function HostScreen() {
                           </p>
                         </div>
 
-                        <button
-                          className={game.buttonClass}
-                          style={{
-                            marginTop: 20,
-                            width: '100%',
-                            opacity: canLaunch ? 1 : 0.6,
-                            cursor: canLaunch ? 'pointer' : 'not-allowed',
-                            ...game.buttonStyle,
-                          }}
-                          onClick={() => handleLaunchGame(game.id)}
-                          disabled={!canLaunch}
-                        >
-                          <Play size={18} /> {canLaunch ? `Launch ${game.title}` : `Need ${game.minPlayers}+ Players (${connectedCount}/${game.minPlayers})`}
-                        </button>
+                        {isOwner ? (
+                          <button
+                            className={game.buttonClass}
+                            style={{
+                              marginTop: 20,
+                              width: '100%',
+                              opacity: canLaunch ? 1 : 0.6,
+                              cursor: canLaunch ? 'pointer' : 'not-allowed',
+                              ...game.buttonStyle,
+                            }}
+                            onClick={() => handleLaunchGame(game.id)}
+                            disabled={!canLaunch}
+                          >
+                            <Play size={18} /> {canLaunch ? `Launch ${game.title}` : `Need ${game.minPlayers}+ Players (${connectedCount}/${game.minPlayers})`}
+                          </button>
+                        ) : (
+                          <button
+                            className={game.buttonClass}
+                            style={{
+                              marginTop: 20,
+                              width: '100%',
+                              opacity: 0.65,
+                              cursor: 'default',
+                              ...game.buttonStyle,
+                            }}
+                            disabled={true}
+                          >
+                            Waiting for Room Owner to Launch
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -750,6 +867,114 @@ export default function HostScreen() {
                   Close
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Join as Secondary Display Modal */}
+        {showJoinModal && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(3, 8, 22, 0.85)',
+              backdropFilter: 'blur(8px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 100,
+              padding: 24,
+            }}
+            onClick={() => setShowJoinModal(false)}
+          >
+            <div
+              className="glass-panel"
+              style={{
+                maxWidth: 440,
+                width: '100%',
+                padding: 32,
+                borderRadius: 24,
+                border: '2px solid var(--neon-cyan)',
+                boxShadow: '0 20px 60px rgba(0,0,0,0.8), 0 0 40px rgba(0,240,255,0.2)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+                <h3 style={{ fontSize: '1.4rem', fontWeight: 900 }}>Join Room Display</h3>
+                <button
+                  onClick={() => setShowJoinModal(false)}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 4 }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: 1.5, marginBottom: 20 }}>
+                Enter the 4-letter room code shown on the primary laptop to connect this screen as a synchronized secondary display.
+              </p>
+
+              {joinError && (
+                <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(255, 0, 85, 0.15)', border: '1px solid var(--neon-pink)', color: 'var(--neon-pink)', fontSize: '0.85rem', marginBottom: 16 }}>
+                  {joinError}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = joinInputCode.toUpperCase().trim();
+                  if (!clean) return;
+                  setJoinError('');
+                  socket.emit('room:join_display', { roomCode: clean }, (res) => {
+                    if (res?.success) {
+                      setRoomCode(res.roomCode);
+                      setIsOwner(false);
+                      if (res.players) setPlayers(res.players);
+                      if (res.activeGame) setActiveGame(res.activeGame);
+                      setShowJoinModal(false);
+                      window.history.pushState({}, '', `/host?room=${res.roomCode}`);
+                    } else {
+                      setJoinError(res?.error || 'Room not found.');
+                    }
+                  });
+                }}
+              >
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="e.g. ABCD"
+                  value={joinInputCode}
+                  onChange={(e) => setJoinInputCode(e.target.value.toUpperCase())}
+                  className="mono"
+                  style={{
+                    width: '100%',
+                    padding: '12px 16px',
+                    fontSize: '1.6rem',
+                    textAlign: 'center',
+                    fontWeight: 900,
+                    letterSpacing: 4,
+                    borderRadius: 12,
+                    background: 'rgba(0, 0, 0, 0.4)',
+                    border: '2px solid var(--neon-cyan)',
+                    color: '#fff',
+                    marginBottom: 20,
+                  }}
+                  autoFocus
+                />
+
+                <div style={{ display: 'flex', gap: 12 }}>
+                  <button type="submit" className="arcade-btn" style={{ flex: 1 }}>
+                    <Monitor size={18} /> Connect Display
+                  </button>
+                  <button
+                    type="button"
+                    className="arcade-btn arcade-btn-secondary"
+                    onClick={() => setShowJoinModal(false)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

@@ -6,10 +6,10 @@ import { Monitor, Smartphone, Sparkles, Gamepad2, ArrowRight } from 'lucide-reac
 export default function App() {
   const [route, setRoute] = useState(() => {
     const path = window.location.pathname;
-    if (path.includes('controller')) return 'controller';
-    if (path.includes('host')) return 'host';
-    // If room query param exists, auto-route to controller
     const params = new URLSearchParams(window.location.search);
+    if (path.includes('controller')) return 'controller';
+    if (path.includes('host') || path.includes('display') || params.get('display') !== null) return 'host';
+    // If room query param exists without host/display, auto-route to controller
     if (params.get('room')) return 'controller';
     return 'landing';
   });
@@ -17,8 +17,9 @@ export default function App() {
   useEffect(() => {
     const handlePopState = () => {
       const path = window.location.pathname;
+      const params = new URLSearchParams(window.location.search);
       if (path.includes('controller')) setRoute('controller');
-      else if (path.includes('host')) setRoute('host');
+      else if (path.includes('host') || path.includes('display') || params.get('display') !== null) setRoute('host');
       else setRoute('landing');
     };
     window.addEventListener('popstate', handlePopState);
