@@ -1,0 +1,1097 @@
+import * as THREE from 'three';
+
+/**
+ * High-Fidelity PBR Canyon Highway & Sunset Environment
+ * Features procedural PBR asphalt (diffuse, normal, and roughness maps),
+ * retro-reflective lit road markings, corrugated W-beam guardrails,
+ * stratified canyon rock formations, instanced roadside boulders (1 draw call),
+ * and dynamic player-tracking shadow maps.
+ */
+export class CanyonTrack {
+  constructor(scene) {
+    this.scene = scene;
+    this.disposables = [];
+    this.textures = [];
+    this.roadWidth = 14.0; // 14m wide asphalt highway
+    this.trackLength = 0;
+
+    this.init();
+  }
+
+  trackDisposable(obj) {
+    if (!obj) return;
+    if (obj.geometry) this.disposables.push(obj.geometry);
+    if (obj.material) {
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => this.disposables.push(m));
+      } else {
+        this.disposables.push(obj.material);
+      }
+    }
+  }
+
+  init() {
+    this.createProceduralTextures();
+    this.createTrackSpline();
+    this.createRoadMesh();
+    this.createGuardrails();
+    this.createCanyonMountains();
+    this.createInstancedBoulders();
+    this.createSunsetLighting();
+    this.createSunsetSky();
+  }
+
+  /**
+   * Generates procedural PBR asphalt and sedimentary rock textures on HTML5 canvases
+   */
+  createProceduralTextures() {
+    const size = 512;
+
+    // --- 1. Asphalt Diffuse Map ---
+    const diffCanvas = document.createElement('canvas');
+    diffCanvas.width = size;
+    diffCanvas.height = size;
+    const diffCtx = diffCanvas.getContext('2d');
+
+    // Base dark slate asphalt tone
+    diffCtx.fillStyle = '#22252c';
+    diffCtx.fillRect(0, 0, size, size);
+
+    // Multi-frequency noise & aggregate stone flecks
+    const imgData = diffCtx.getImageData(0, 0, size, size);
+    const data = imgData.data;
+    const heightMap = new Float32Array(size * size);
+
+    for (let i = 0; i < size * size; i++) {
+      const x = i % size;
+      const y = Math.floor(i / size);
+
+      // Procedural aggregate noise
+      const n1 = Math.sin(x * 0.45) * Math.cos(y * 0.45) * 18;
+      const n2 = (Math.random() - 0.5) * 28;
+      const stoneSpeck = Math.random() < 0.08 ? 35 : Math.random() < 0.03 ? -25 : 0;
+      const brightness = Math.max(22, Math.min(65, 38 + n1 * 0.2 + n2 + stoneSpeck));
+
+      const idx = i * 4;
+      data[idx] = brightness;         // R
+      data[idx + 1] = brightness + 1; // G
+      data[idx + 2] = brightness + 4; // B (subtle cold asphalt tint)
+      data[idx + 3] = 255;
+
+      heightMap[i] = brightness / 255;
+    }
+    diffCtx.putImageData(imgData, 0, 0);
+
+    this.asphaltDiffMap = new THREE.CanvasTexture(diffCanvas);
+    this.asphaltDiffMap.wrapS = THREE.RepeatWrapping;
+    this.asphaltDiffMap.wrapT = THREE.RepeatWrapping;
+    this.asphaltDiffMap.repeat.set(6, 140);
+    this.textures.push(this.asphaltDiffMap);
+
+    // --- 2. Asphalt Normal Map (Derived via Sobel Filter from aggregate height) ---
+    const normCanvas = document.createElement('canvas');
+    normCanvas.width = size;
+    normCanvas.height = size;
+    const normCtx = normCanvas.getContext('2d');
+    const normData = normCtx.createImageData(size, size);
+
+    const normalScale = 3.5;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const xL = (x - 1 + size) % size;
+        const xR = (x + 1) % size;
+        const yU = (y - 1 + size) % size;
+        const yD = (y + 1) % size;
+
+        const dX = (heightMap[y * size + xR] - heightMap[y * size + xL]) * normalScale;
+        const dY = (heightMap[yD * size + x] - heightMap[yU * size + x]) * normalScale;
+
+        // Normal vector (dX, dY, 1.0) normalized to [0..255]
+        const len = Math.sqrt(dX * dX + dY * dY + 1.0);
+        const nx = ((-dX / len) * 0.5 + 0.5) * 255;
+        const ny = ((-dY / len) * 0.5 + 0.5) * 255;
+        const nz = ((1.0 / len) * 0.5 + 0.5) * 255;
+
+        const idx = (y * size + x) * 4;
+        normData.data[idx] = nx;
+        normData.data[idx + 1] = ny;
+        normData.data[idx + 2] = nz;
+        normData.data[idx + 3] = 255;
+      }
+    }
+    normCtx.putImageData(normData, 0, 0);
+
+    this.asphaltNormMap = new THREE.CanvasTexture(normCanvas);
+    this.asphaltNormMap.wrapS = THREE.RepeatWrapping;
+    this.asphaltNormMap.wrapT = THREE.RepeatWrapping;
+    this.asphaltNormMap.repeat.set(6, 140);
+    this.textures.push(this.asphaltNormMap);
+
+    // --- 3. Asphalt Roughness Map ---
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = size;
+    roughCanvas.height = size;
+    const roughCtx = roughCanvas.getContext('2d');
+    const roughData = roughCtx.createImageData(size, size);
+
+    for (let i = 0; i < size * size; i++) {
+      // Smooth tar binder (0.65) vs stone aggregate (0.95)
+      const roughVal = Math.floor(165 + heightMap[i] * 70);
+      const idx = i * 4;
+      roughData.data[idx] = roughVal;
+      roughData.data[idx + 1] = roughVal;
+      roughData.data[idx + 2] = roughVal;
+      roughData.data[idx + 3] = 255;
+    }
+    roughCtx.putImageData(roughData, 0, 0);
+
+    this.asphaltRoughMap = new THREE.CanvasTexture(roughCanvas);
+    this.asphaltRoughMap.wrapS = THREE.RepeatWrapping;
+    this.asphaltRoughMap.wrapT = THREE.RepeatWrapping;
+    this.asphaltRoughMap.repeat.set(6, 140);
+    this.textures.push(this.asphaltRoughMap);
+
+    // --- 4. Stratified Daytime Mountain Rock Texture ---
+    const rockCanvas = document.createElement('canvas');
+    rockCanvas.width = 512;
+    rockCanvas.height = 512;
+    const rockCtx = rockCanvas.getContext('2d');
+
+    // Layered mountain sediment & granite strata
+    const grad = rockCtx.createLinearGradient(0, 0, 0, 512);
+    grad.addColorStop(0.0, '#7c7267'); // Mountain ridge crest
+    grad.addColorStop(0.18, '#94897d'); // Sunlit limestone
+    grad.addColorStop(0.32, '#695f54'); // Dark shale band
+    grad.addColorStop(0.48, '#a3988c'); // Pale sandstone layer
+    grad.addColorStop(0.65, '#5e5449'); // Granite layer
+    grad.addColorStop(0.82, '#857a6e'); // Rocky slope
+    grad.addColorStop(0.94, '#50473e'); // Mountain base rock
+    grad.addColorStop(1.0, '#424f3c'); // Subtle alpine moss/shrub at mountain base
+    rockCtx.fillStyle = grad;
+    rockCtx.fillRect(0, 0, 512, 512);
+
+    // Fine geological rock strata grain
+    for (let y = 0; y < 512; y += 3) {
+      const alpha = 0.04 + Math.random() * 0.1;
+      rockCtx.fillStyle = Math.random() < 0.5 ? `rgba(235, 225, 215, ${alpha})` : `rgba(35, 30, 25, ${alpha})`;
+      rockCtx.fillRect(0, y, 512, 2);
+    }
+
+    this.rockTexture = new THREE.CanvasTexture(rockCanvas);
+    this.rockTexture.wrapS = THREE.RepeatWrapping;
+    this.rockTexture.wrapT = THREE.RepeatWrapping;
+    this.rockTexture.repeat.set(4, 8);
+    this.textures.push(this.rockTexture);
+  }
+
+  createTrackSpline() {
+    const points = [
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(25, 1, 90),
+      new THREE.Vector3(95, 3, 180),
+      new THREE.Vector3(190, 5, 230),
+      new THREE.Vector3(300, 4, 210),
+      new THREE.Vector3(390, 2, 130),
+      new THREE.Vector3(430, 0, 20),
+      new THREE.Vector3(380, -2, -100),
+      new THREE.Vector3(260, -3, -190),
+      new THREE.Vector3(120, -1, -220),
+      new THREE.Vector3(0, 1, -210),
+      new THREE.Vector3(-110, 4, -180),
+      new THREE.Vector3(-220, 6, -110),
+      new THREE.Vector3(-280, 5, 0),
+      new THREE.Vector3(-270, 3, 120),
+      new THREE.Vector3(-190, 1, 200),
+      new THREE.Vector3(-90, 0, 150),
+      new THREE.Vector3(-30, 0, 60),
+    ];
+
+    this.curve = new THREE.CatmullRomCurve3(points, true, 'centripetal', 0.5);
+    this.sampleCount = 380;
+    this.curvePoints = this.curve.getPoints(this.sampleCount);
+    this.trackLength = this.curve.getLength();
+  }
+
+  createRoadMesh() {
+    const segments = this.sampleCount;
+    const halfW = this.roadWidth / 2;
+
+    // Realistic PBR Asphalt Material - Matte, dark, non-metallic
+    const asphaltMat = new THREE.MeshStandardMaterial({
+      map: this.asphaltDiffMap,
+      normalMap: this.asphaltNormMap,
+      normalScale: new THREE.Vector2(0.6, 0.6),
+      roughnessMap: this.asphaltRoughMap,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    this.trackDisposable({ material: asphaltMat });
+
+    // Lit Highway Markings - Matte realistic road paint (no blinding specular glare)
+    const yellowLineMat = new THREE.MeshStandardMaterial({
+      color: 0xdf9e16,
+      roughness: 0.85,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    this.trackDisposable({ material: yellowLineMat });
+
+    const whiteLineMat = new THREE.MeshStandardMaterial({
+      color: 0xc4c9d4,
+      roughness: 0.85,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    this.trackDisposable({ material: whiteLineMat });
+
+    const shoulderMat = new THREE.MeshStandardMaterial({
+      color: 0x8a321e, // Red gravel shoulder
+      roughness: 0.95,
+      metalness: 0.0,
+    });
+    this.trackDisposable({ material: shoulderMat });
+
+    // Vertex buffer arrays
+    const roadVerts = [];
+    const roadNorms = [];
+    const roadUvs = [];
+    const roadIndices = [];
+
+    const yellowVertsL = [];
+    const yellowVertsR = [];
+    const yellowIndicesL = [];
+    const yellowIndicesR = [];
+
+    const whiteVertsL = [];
+    const whiteVertsR = [];
+    const whiteIndicesL = [];
+    const whiteIndicesR = [];
+
+    const shoulderVerts = [];
+    const shoulderIndices = [];
+
+    const up = new THREE.Vector3(0, 1, 0);
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const pt = this.curve.getPointAt(t % 1);
+      const tangent = this.curve.getTangentAt(t % 1).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      const roadL = pt.clone().addScaledVector(binormal, -halfW);
+      const roadR = pt.clone().addScaledVector(binormal, halfW);
+
+      const vi = i * 2;
+      roadVerts.push(roadL.x, roadL.y + 0.02, roadL.z);
+      roadVerts.push(roadR.x, roadR.y + 0.02, roadR.z);
+
+      roadNorms.push(0, 1, 0, 0, 1, 0);
+      roadUvs.push(0, t * 140, 1, t * 140);
+
+      if (i < segments) {
+        roadIndices.push(vi, vi + 1, vi + 2);
+        roadIndices.push(vi + 1, vi + 3, vi + 2);
+      }
+
+      // Yellow Center Divider Lines (Double yellow lines with gap)
+      const yL1 = pt.clone().addScaledVector(binormal, -0.26);
+      const yL2 = pt.clone().addScaledVector(binormal, -0.08);
+      yellowVertsL.push(yL1.x, yL1.y + 0.038, yL1.z, yL2.x, yL2.y + 0.038, yL2.z);
+
+      const yR1 = pt.clone().addScaledVector(binormal, 0.08);
+      const yR2 = pt.clone().addScaledVector(binormal, 0.26);
+      yellowVertsR.push(yR1.x, yR1.y + 0.038, yR1.z, yR2.x, yR2.y + 0.038, yR2.z);
+
+      if (i < segments) {
+        yellowIndicesL.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+        yellowIndicesR.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+      }
+
+      // White Outer Shoulder Edge Lines
+      const wL1 = pt.clone().addScaledVector(binormal, -halfW + 0.25);
+      const wL2 = pt.clone().addScaledVector(binormal, -halfW + 0.55);
+      whiteVertsL.push(wL1.x, wL1.y + 0.038, wL1.z, wL2.x, wL2.y + 0.038, wL2.z);
+
+      const wR1 = pt.clone().addScaledVector(binormal, halfW - 0.55);
+      const wR2 = pt.clone().addScaledVector(binormal, halfW - 0.25);
+      whiteVertsR.push(wR1.x, wR1.y + 0.038, wR1.z, wR2.x, wR2.y + 0.038, wR2.z);
+
+      if (i < segments) {
+        whiteIndicesL.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+        whiteIndicesR.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+      }
+
+      // Road Shoulders (1.0m red rumble strip apron on both sides)
+      const sL1 = pt.clone().addScaledVector(binormal, -halfW - 1.0);
+      const sL2 = roadL;
+      const sR1 = roadR;
+      const sR2 = pt.clone().addScaledVector(binormal, halfW + 1.0);
+
+      const svi = i * 4;
+      shoulderVerts.push(
+        sL1.x, sL1.y - 0.04, sL1.z,
+        sL2.x, sL2.y + 0.01, sL2.z,
+        sR1.x, sR1.y + 0.01, sR1.z,
+        sR2.x, sR2.y - 0.04, sR2.z
+      );
+
+      if (i < segments) {
+        shoulderIndices.push(svi, svi + 1, svi + 4);
+        shoulderIndices.push(svi + 1, svi + 5, svi + 4);
+        shoulderIndices.push(svi + 2, svi + 3, svi + 6);
+        shoulderIndices.push(svi + 3, svi + 7, svi + 6);
+      }
+    }
+
+    // Build Road Surface Mesh
+    const roadGeo = new THREE.BufferGeometry();
+    roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadVerts, 3));
+    roadGeo.setAttribute('normal', new THREE.Float32BufferAttribute(roadNorms, 3));
+    roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUvs, 2));
+    roadGeo.setIndex(roadIndices);
+    const roadMesh = new THREE.Mesh(roadGeo, asphaltMat);
+    roadMesh.receiveShadow = true;
+    this.scene.add(roadMesh);
+    this.trackDisposable(roadMesh);
+
+    // Build Centerline Meshes
+    const yellowGeoL = new THREE.BufferGeometry();
+    yellowGeoL.setAttribute('position', new THREE.Float32BufferAttribute(yellowVertsL, 3));
+    yellowGeoL.setIndex(yellowIndicesL);
+    yellowGeoL.computeVertexNormals();
+    const yellowMeshL = new THREE.Mesh(yellowGeoL, yellowLineMat);
+    this.scene.add(yellowMeshL);
+    this.trackDisposable(yellowMeshL);
+
+    const yellowGeoR = new THREE.BufferGeometry();
+    yellowGeoR.setAttribute('position', new THREE.Float32BufferAttribute(yellowVertsR, 3));
+    yellowGeoR.setIndex(yellowIndicesR);
+    yellowGeoR.computeVertexNormals();
+    const yellowMeshR = new THREE.Mesh(yellowGeoR, yellowLineMat);
+    this.scene.add(yellowMeshR);
+    this.trackDisposable(yellowMeshR);
+
+    // Build Edge Lines
+    const whiteGeoL = new THREE.BufferGeometry();
+    whiteGeoL.setAttribute('position', new THREE.Float32BufferAttribute(whiteVertsL, 3));
+    whiteGeoL.setIndex(whiteIndicesL);
+    whiteGeoL.computeVertexNormals();
+    const whiteMeshL = new THREE.Mesh(whiteGeoL, whiteLineMat);
+    this.scene.add(whiteMeshL);
+    this.trackDisposable(whiteMeshL);
+
+    const whiteGeoR = new THREE.BufferGeometry();
+    whiteGeoR.setAttribute('position', new THREE.Float32BufferAttribute(whiteVertsR, 3));
+    whiteGeoR.setIndex(whiteIndicesR);
+    whiteGeoR.computeVertexNormals();
+    const whiteMeshR = new THREE.Mesh(whiteGeoR, whiteLineMat);
+    this.scene.add(whiteMeshR);
+    this.trackDisposable(whiteMeshR);
+
+    // Build Shoulder Apron
+    const shoulderGeo = new THREE.BufferGeometry();
+    shoulderGeo.setAttribute('position', new THREE.Float32BufferAttribute(shoulderVerts, 3));
+    shoulderGeo.setIndex(shoulderIndices);
+    shoulderGeo.computeVertexNormals();
+    const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
+    shoulderMesh.receiveShadow = true;
+    this.scene.add(shoulderMesh);
+    this.trackDisposable(shoulderMesh);
+  }
+
+  /**
+   * Adds galvanized steel W-beam guardrails right along the outer edge of the shoulder
+   * Double-sided so both rails are 100% visible from every viewing angle
+   */
+  createGuardrails() {
+    const railMat = new THREE.MeshStandardMaterial({
+      color: 0xdde5ee, // Bright galvanized zinc steel
+      metalness: 0.88,
+      roughness: 0.22,
+      side: THREE.DoubleSide,
+    });
+    this.trackDisposable({ material: railMat });
+
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x474e59, // Dark steel I-beam posts
+      metalness: 0.75,
+      roughness: 0.45,
+    });
+    this.trackDisposable({ material: postMat });
+
+    const railSegments = this.sampleCount;
+    const halfW = this.roadWidth / 2;
+    const up = new THREE.Vector3(0, 1, 0);
+
+    const railVertsL = [];
+    const railIndicesL = [];
+    const railVertsR = [];
+    const railIndicesR = [];
+
+    // Continuous W-Beam Corrugated Ribbon on Left & Right (Offset 1.05m, flush with shoulder)
+    for (let i = 0; i <= railSegments; i++) {
+      const t = i / railSegments;
+      const pt = this.curve.getPointAt(t % 1);
+      const tangent = this.curve.getTangentAt(t % 1).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      const posL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
+      const posR = pt.clone().addScaledVector(binormal, halfW + 1.05);
+
+      const vi = i * 2;
+      // Left rail quad strip (height 0.40m to 0.84m)
+      railVertsL.push(posL.x, posL.y + 0.38, posL.z);
+      railVertsL.push(posL.x, posL.y + 0.84, posL.z);
+
+      // Right rail quad strip
+      railVertsR.push(posR.x, posR.y + 0.38, posR.z);
+      railVertsR.push(posR.x, posR.y + 0.84, posR.z);
+
+      if (i < railSegments) {
+        // Both sides oriented inward
+        railIndicesL.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
+        railIndicesR.push(vi, vi + 2, vi + 1, vi + 1, vi + 2, vi + 3);
+      }
+    }
+
+    const railGeoL = new THREE.BufferGeometry();
+    railGeoL.setAttribute('position', new THREE.Float32BufferAttribute(railVertsL, 3));
+    railGeoL.setIndex(railIndicesL);
+    railGeoL.computeVertexNormals();
+    const railMeshL = new THREE.Mesh(railGeoL, railMat);
+    railMeshL.castShadow = true;
+    this.scene.add(railMeshL);
+    this.trackDisposable(railMeshL);
+
+    const railGeoR = new THREE.BufferGeometry();
+    railGeoR.setAttribute('position', new THREE.Float32BufferAttribute(railVertsR, 3));
+    railGeoR.setIndex(railIndicesR);
+    railGeoR.computeVertexNormals();
+    const railMeshR = new THREE.Mesh(railGeoR, railMat);
+    railMeshR.castShadow = true;
+    this.scene.add(railMeshR);
+    this.trackDisposable(railMeshR);
+
+    // Guardrail Support Posts using InstancedMesh (1 draw call for all posts)
+    const postCount = 90;
+    const postGeo = new THREE.BoxGeometry(0.12, 0.9, 0.12);
+    const postInstanced = new THREE.InstancedMesh(postGeo, postMat, postCount * 2);
+    postInstanced.castShadow = true;
+
+    const dummy = new THREE.Object3D();
+    for (let p = 0; p < postCount; p++) {
+      const t = p / postCount;
+      const pt = this.curve.getPointAt(t);
+      const tangent = this.curve.getTangentAt(t).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      // Left post
+      const pL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
+      dummy.position.set(pL.x, pL.y + 0.42, pL.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      postInstanced.setMatrixAt(p, dummy.matrix);
+
+      // Right post
+      const pR = pt.clone().addScaledVector(binormal, halfW + 1.05);
+      dummy.position.set(pR.x, pR.y + 0.42, pR.z);
+      dummy.updateMatrix();
+      postInstanced.setMatrixAt(postCount + p, dummy.matrix);
+    }
+
+    postInstanced.instanceMatrix.needsUpdate = true;
+    this.scene.add(postInstanced);
+    this.trackDisposable(postInstanced);
+  }
+
+  createCanyonMountains() {
+    // 1. Terrain that FOLLOWS the road height (replaces flat ground plane + verge mesh).
+    //    Road never goes underground and never floats in the air.
+    this.createTerrain();
+
+    // 3. Low-Poly Alpine Pine Trees (Placed safely outside outer track curve)
+    this.createAlpinePineTrees();
+
+    // 4. Grand Horizon Alpine Mountain Range (Cleanly outside track at radius 540m to 750m!)
+    this.createHorizonMountainPanorama();
+  }
+
+  /**
+   * Height of the terrain at (x,z). Flat at road height near the road, then blends
+   * smoothly into gentle rolling hills far away. Used by terrain mesh AND props (trees).
+   */
+  getGroundY(x, z) {
+    const S = this.groundSamples;
+    let best = 1e12;
+    let by = 0;
+    for (let i = 0; i < S.length; i += 3) {
+      const dx = S[i] - x;
+      const dz = S[i + 2] - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < best) { best = d2; by = S[i + 1]; }
+    }
+    const d = Math.sqrt(best);
+    const flat = this.roadWidth / 2 + 6.0;   // fully flat (at road height - 0.22m) 6m past road edge
+    const fade = 65;                          // then blend to natural hills over 65m
+    let t = Math.min(1, Math.max(0, (d - flat) / fade));
+    t = t * t * (3 - 2 * t);
+
+    // gentle rolling hills, only away from the road; fade to 0 at terrain border
+    const b = this.terrainBounds;
+    const edge = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
+    let e = Math.min(1, Math.max(0, edge / 80));
+    e = e * e * (3 - 2 * e);
+    const hills =
+      (Math.sin(x * 0.011 + 1.3) * Math.cos(z * 0.014) * 4.5 +
+       Math.sin(x * 0.027 + z * 0.019) * 2.0) * t * e;
+
+    // Anchor ground strictly to road elevation `by` so the terrain NEVER crosses or cuts into the road
+    return (by - 0.22) + hills;
+  }
+
+  createTerrain() {
+    this.groundSamples = [];
+    const pts = this.curve.getSpacedPoints(700);
+    pts.forEach((p) => this.groundSamples.push(p.x, p.y, p.z));
+
+    const minX = -420, maxX = 540, minZ = -340, maxZ = 350, cell = 5;
+    this.terrainBounds = { minX, maxX, minZ, maxZ };
+
+    const nx = Math.ceil((maxX - minX) / cell);
+    const nz = Math.ceil((maxZ - minZ) / cell);
+    const geo = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ, nx, nz);
+    geo.rotateX(-Math.PI / 2);
+    geo.translate((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
+
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const grassA = new THREE.Color(0x4d7a3a);
+    const grassB = new THREE.Color(0x35572b);
+    const dirt = new THREE.Color(0x7a6a4f);
+    const tmp = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      const y = this.getGroundY(x, z);
+      pos.setY(i, y);
+
+      // patchy grass colour + dirt on higher ground
+      const n = 0.5 + 0.5 * Math.sin(x * 0.05) * Math.cos(z * 0.043 + 1.0);
+      tmp.copy(grassA).lerp(grassB, n);
+      if (y > 3) tmp.lerp(dirt, Math.min(0.6, (y - 3) / 8));
+      colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.95,
+      metalness: 0.0,
+      flatShading: true,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+    this.trackDisposable(mesh);
+
+    // Far-away base plane so the terrain border never shows the sky (positioned far below all road dips)
+    const baseGeo = new THREE.PlaneGeometry(3500, 3500);
+    baseGeo.rotateX(-Math.PI / 2);
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x35572b, roughness: 1, metalness: 0 });
+    const base = new THREE.Mesh(baseGeo, baseMat);
+    base.position.y = -15.0;
+    this.scene.add(base);
+    this.trackDisposable(base);
+  }
+
+  /**
+   * Instanced Evergreen Pine Trees placed safely on the outer side of the track
+   */
+  createAlpinePineTrees() {
+    const foliageMat = new THREE.MeshStandardMaterial({
+      color: 0x1d441e, // Deep alpine fir green
+      roughness: 0.85,
+      metalness: 0.05,
+      flatShading: true,
+    });
+    this.trackDisposable({ material: foliageMat });
+
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: 0x483526, // Dark bark brown
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    this.trackDisposable({ material: trunkMat });
+
+    const treeCount = 70;
+    const coneGeo = new THREE.ConeGeometry(1.6, 4.5, 5);
+    const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 1.4, 5);
+
+    const foliageInstanced = new THREE.InstancedMesh(coneGeo, foliageMat, treeCount);
+    const trunkInstanced = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    foliageInstanced.castShadow = true;
+    trunkInstanced.castShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const up = new THREE.Vector3(0, 1, 0);
+
+    const placedPositions = [];
+    const minSafeDist = this.roadWidth / 2 + 6.5; // strictly 13.5m+ from road center
+
+    for (let i = 0; i < 220 && placedPositions.length < treeCount; i++) {
+      const t = (i / 110) % 1;
+      const pt = this.curve.getPointAt(t);
+      const tangent = this.curve.getTangentAt(t).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      for (const side of [1, -1]) {
+        if (placedPositions.length >= treeCount) break;
+        const offsetDist = this.roadWidth / 2 + 8.5 + (i % 5) * 3.5;
+        const candidatePos = pt.clone().addScaledVector(binormal, side * offsetDist);
+
+        // Verify distance against ENTIRE track circuit
+        const telem = this.getTrackTelemetry(candidatePos);
+        if (telem) {
+          const dCenterline = Math.abs(telem.lateralDist);
+          const dEuclidean = Math.hypot(candidatePos.x - telem.trackPoint.x, candidatePos.z - telem.trackPoint.z);
+          if (dCenterline >= minSafeDist && dEuclidean >= minSafeDist) {
+            placedPositions.push(candidatePos);
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < treeCount; i++) {
+      const treePos = placedPositions[i] || new THREE.Vector3(9999, -999, 9999);
+      const treeScale = 0.85 + (i % 4) * 0.12;
+
+      // Trunk matrix
+      const gy = this.getGroundY(treePos.x, treePos.z);
+      dummy.position.set(treePos.x, gy + 0.6 * treeScale, treePos.z);
+      dummy.scale.set(treeScale, treeScale, treeScale);
+      dummy.rotation.set(0, (i * 1.3), 0);
+      dummy.updateMatrix();
+      trunkInstanced.setMatrixAt(i, dummy.matrix);
+
+      // Foliage matrix
+      dummy.position.set(treePos.x, gy + (0.6 + 2.2) * treeScale, treePos.z);
+      dummy.scale.set(treeScale, treeScale, treeScale);
+      dummy.updateMatrix();
+      foliageInstanced.setMatrixAt(i, dummy.matrix);
+    }
+
+    foliageInstanced.instanceMatrix.needsUpdate = true;
+    trunkInstanced.instanceMatrix.needsUpdate = true;
+    this.scene.add(foliageInstanced);
+    this.scene.add(trunkInstanced);
+    this.trackDisposable(foliageInstanced);
+    this.trackDisposable(trunkInstanced);
+  }
+
+  /**
+   * Generates a majestic 360-degree panoramic ring of snowcapped alpine mountain peaks
+   * encircling the horizon at radius 540m to 720m (completely outside the 430m track perimeter).
+   * 100% rock-solid, stable, and never intersects or blocks the road!
+   */
+  createHorizonMountainPanorama() {
+    const mountainMat = new THREE.MeshStandardMaterial({
+      color: 0x888075, // Warm sunlit granite & limestone rock
+      roughness: 0.82,
+      metalness: 0.08,
+      flatShading: true,
+      side: THREE.DoubleSide,
+    });
+    this.trackDisposable({ material: mountainMat });
+
+    const snowMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff, // Brilliant sparkling alpine snowcaps
+      roughness: 0.55,
+      metalness: 0.04,
+      flatShading: true,
+      side: THREE.DoubleSide,
+    });
+    this.trackDisposable({ material: snowMat });
+
+    const centerX = 65; // Track loop center
+    const centerZ = 0;
+
+    const mVerts = [];
+    const mIndices = [];
+    const snowVerts = [];
+    const snowIndices = [];
+    const numPeaks = 360;
+
+    for (let p = 0; p <= numPeaks; p++) {
+      const angle = (p / numPeaks) * Math.PI * 2;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+
+      // Safe outer horizon radius: 540m to 720m (track is max 430m, so 110m+ clearance everywhere!)
+      const rBase = 540 + Math.sin(angle * 4) * 35 + Math.cos(angle * 7) * 25;
+      const rRidge = 610 + Math.sin(angle * 5 + 0.8) * 45 + Math.cos(angle * 8) * 30;
+      const rBack = 720 + Math.sin(angle * 4) * 40;
+
+      // Majestic alpine peak elevations (height 75m to 135m)
+      const peakH = 80 + Math.sin(angle * 3 + 0.4) * 35 + Math.cos(angle * 6 + 1.2) * 20
+        + Math.abs(Math.sin(angle * 17 + 2.0)) * 22
+        + Math.sin(angle * 29 + 0.7) * 9
+        + Math.abs(Math.sin(angle * 41 + 1.3)) * 7;
+      const midH = peakH * 0.48;
+      const snowH = Math.max(60, peakH * 0.72);
+
+      const vi = p * 4;
+      mVerts.push(centerX + cosA * rBase, -0.06, centerZ + sinA * rBase);
+      mVerts.push(centerX + cosA * rRidge * 0.98, midH, centerZ + sinA * rRidge * 0.98);
+      mVerts.push(centerX + cosA * rRidge, peakH, centerZ + sinA * rRidge);
+      mVerts.push(centerX + cosA * rBack, -0.06, centerZ + sinA * rBack);
+
+      const svi = p * 2;
+      snowVerts.push(centerX + cosA * rRidge * 0.99, snowH, centerZ + sinA * rRidge * 0.99);
+      snowVerts.push(centerX + cosA * rRidge, peakH + 0.2, centerZ + sinA * rRidge);
+
+      if (p < numPeaks) {
+        for (let r = 0; r < 3; r++) {
+          const a = vi + r;
+          const b = vi + r + 1;
+          const c = vi + 4 + r;
+          const d = vi + 4 + r + 1;
+          mIndices.push(a, c, b);
+          mIndices.push(b, c, d);
+        }
+
+        const sa = svi;
+        const sb = svi + 1;
+        const sc = svi + 2;
+        const sd = svi + 3;
+        snowIndices.push(sa, sc, sb);
+        snowIndices.push(sb, sc, sd);
+      }
+    }
+
+    const mGeo = new THREE.BufferGeometry();
+    mGeo.setAttribute('position', new THREE.Float32BufferAttribute(mVerts, 3));
+    mGeo.setIndex(mIndices);
+    mGeo.computeVertexNormals();
+    const mMesh = new THREE.Mesh(mGeo, mountainMat);
+    mMesh.receiveShadow = true;
+    this.scene.add(mMesh);
+    this.trackDisposable(mMesh);
+
+    const snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.Float32BufferAttribute(snowVerts, 3));
+    snowGeo.setIndex(snowIndices);
+    snowGeo.computeVertexNormals();
+    const snowMesh = new THREE.Mesh(snowGeo, snowMat);
+    this.scene.add(snowMesh);
+    this.trackDisposable(snowMesh);
+  }
+
+  /**
+   * Instanced Roadside Boulders (1 single draw call for all rocks)
+   */
+  createInstancedBoulders() {
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x8a7e72,
+      roughness: 0.88,
+      metalness: 0.08,
+      flatShading: true,
+    });
+    this.trackDisposable({ material: rockMat });
+
+    const rockGeo = new THREE.DodecahedronGeometry(1.0, 1);
+    this.trackDisposable({ geometry: rockGeo });
+
+    const count = 46;
+    const instancedRocks = new THREE.InstancedMesh(rockGeo, rockMat, count);
+    instancedRocks.castShadow = true;
+    instancedRocks.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    const up = new THREE.Vector3(0, 1, 0);
+
+    for (let i = 0; i < count; i++) {
+      const t = (i / count + (i % 3) * 0.04) % 1;
+      const pt = this.curve.getPointAt(t);
+      const tangent = this.curve.getTangentAt(t).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      const side = (i % 2 === 0 ? 1 : -1);
+      const offsetDist = this.roadWidth / 2 + 3.2 + Math.random() * 4.0;
+      const rockPos = pt.clone().addScaledVector(binormal, side * offsetDist);
+
+      const scaleX = 0.7 + Math.random() * 1.1;
+      const scaleY = 0.5 + Math.random() * 0.8;
+      const scaleZ = 0.7 + Math.random() * 1.1;
+
+      dummy.position.set(rockPos.x, pt.y - 0.2 + scaleY * 0.45, rockPos.z);
+      dummy.scale.set(scaleX, scaleY, scaleZ);
+      dummy.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      dummy.updateMatrix();
+
+      instancedRocks.setMatrixAt(i, dummy.matrix);
+    }
+
+    instancedRocks.instanceMatrix.needsUpdate = true;
+    this.scene.add(instancedRocks);
+    this.trackDisposable(instancedRocks);
+  }
+
+  createSunsetLighting() {
+    // 1. Main High-Noon Daytime Directional Sunlight
+    this.sunLight = new THREE.DirectionalLight(0xfffae8, 2.0);
+    this.sunLight.position.set(160, 260, 180);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.width = 2048;
+    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.camera.near = 10;
+    this.sunLight.shadow.camera.far = 450;
+    this.sunLight.shadow.camera.left = -60;
+    this.sunLight.shadow.camera.right = 60;
+    this.sunLight.shadow.camera.top = 60;
+    this.sunLight.shadow.camera.bottom = -60;
+    this.sunLight.shadow.bias = -0.0003;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    // 2. Rich Natural Daytime Sky & Ground Hemisphere Light
+    const hemiLight = new THREE.HemisphereLight(0x8ec7f8, 0x6e8855, 0.55);
+    this.scene.add(hemiLight);
+
+    // 3. Ambient Sunlight Fill Light (Opposite side to banish all dark pitch shadows)
+    const fillLight = new THREE.DirectionalLight(0xbfdcfa, 0.6);
+    fillLight.position.set(-180, 150, -160);
+    this.scene.add(fillLight);
+
+    // 4. Subtle Base Ambient Light so no surface drops to 0 luminance
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.08);
+    this.scene.add(ambientLight);
+  }
+
+  /**
+   * Updates shadow camera position to follow player vehicle seamlessly across the 800m circuit
+   */
+  updateShadows(playerPosition) {
+    if (!this.sunLight || !playerPosition) return;
+
+    this.sunLight.target.position.copy(playerPosition);
+    this.sunLight.position.set(
+      playerPosition.x + 75,
+      playerPosition.y + 110,
+      playerPosition.z + 85
+    );
+  }
+
+  createSunsetSky() {
+    // 1. Atmospheric Daytime Sky Dome with Rich Zenith-to-Horizon Blue Gradient
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 512;
+    skyCanvas.height = 512;
+    const skyCtx = skyCanvas.getContext('2d');
+
+    const grad = skyCtx.createLinearGradient(0, 0, 0, 512);
+    grad.addColorStop(0.0, '#0c49a6'); // Deep zenith blue
+    grad.addColorStop(0.35, '#1e7cdb'); // Daylight royal blue
+    grad.addColorStop(0.70, '#53a8f4'); // Azure mid-sky
+    grad.addColorStop(1.0, '#cce6fd'); // Sunlit atmospheric horizon haze
+    skyCtx.fillStyle = grad;
+    skyCtx.fillRect(0, 0, 512, 512);
+
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    this.textures.push(skyTex);
+
+    const skyGeo = new THREE.SphereGeometry(760, 32, 16);
+    const skyMat = new THREE.MeshBasicMaterial({
+      map: skyTex,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+    const skyDome = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(skyDome);
+    this.trackDisposable(skyDome);
+
+    // 2. High-Noon Brilliant Sun Disc
+    const sunGeo = new THREE.SphereGeometry(24, 24, 24);
+    const sunMat = new THREE.MeshBasicMaterial({
+      color: 0xfffdf2,
+      fog: false,
+    });
+    const sunMesh = new THREE.Mesh(sunGeo, sunMat);
+    sunMesh.position.set(240, 380, 260);
+    this.scene.add(sunMesh);
+    this.trackDisposable(sunMesh);
+
+    // 3. Soft Atmospheric Sun Corona Flare
+    const coronaGeo = new THREE.RingGeometry(24, 75, 32);
+    const coronaMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.38,
+      side: THREE.DoubleSide,
+      fog: false,
+    });
+    const coronaMesh = new THREE.Mesh(coronaGeo, coronaMat);
+    coronaMesh.position.copy(sunMesh.position);
+    coronaMesh.lookAt(0, 0, 0);
+    this.scene.add(coronaMesh);
+    this.trackDisposable(coronaMesh);
+
+    // 4. Volumetric Low-Poly High-Altitude Clouds
+    this.createDriftingClouds();
+  }
+
+  /**
+   * Adds fluffy low-poly daylight clouds high in the sky (y = 120m to 160m)
+   */
+  createDriftingClouds() {
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.98,
+      metalness: 0.02,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.trackDisposable({ material: cloudMat });
+
+    const cloudClusterCenters = [
+      { x: 120, y: 140, z: -80, scale: 22 },
+      { x: -140, y: 155, z: 120, scale: 28 },
+      { x: 260, y: 145, z: 180, scale: 25 },
+      { x: -90, y: 160, z: -220, scale: 32 },
+      { x: 340, y: 135, z: -140, scale: 24 },
+      { x: 20, y: 150, z: 290, scale: 26 },
+    ];
+
+    const puffGeo = new THREE.DodecahedronGeometry(1, 1);
+    this.trackDisposable({ geometry: puffGeo });
+
+    cloudClusterCenters.forEach((cluster) => {
+      const group = new THREE.Group();
+      // 5-7 overlapping puffs per cloud cluster
+      const puffs = [
+        { x: 0, y: 0, z: 0, s: 1.0 },
+        { x: 0.65, y: -0.15, z: 0.2, s: 0.8 },
+        { x: -0.65, y: -0.1, z: -0.2, s: 0.75 },
+        { x: 0.3, y: 0.3, z: -0.1, s: 0.7 },
+        { x: -0.3, y: 0.25, z: 0.2, s: 0.72 },
+        { x: 1.1, y: -0.25, z: 0.1, s: 0.55 },
+      ];
+
+      puffs.forEach((p) => {
+        const puff = new THREE.Mesh(puffGeo, cloudMat);
+        puff.position.set(p.x * cluster.scale, p.y * cluster.scale * 0.6, p.z * cluster.scale);
+        const sz = p.s * cluster.scale;
+        puff.scale.set(sz, sz * 0.55, sz);
+        group.add(puff);
+      });
+
+      group.position.set(cluster.x, cluster.y, cluster.z);
+      this.scene.add(group);
+      this.trackDisposable(group);
+    });
+  }
+
+  getTrackTelemetry(position) {
+    if (!this.curve) return null;
+
+    let closestDistSq = Infinity;
+    let closestT = 0;
+    let closestPoint = null;
+
+    const samples = 140;
+    for (let i = 0; i < samples; i++) {
+      const t = i / samples;
+      const p = this.curve.getPointAt(t);
+      const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+      if (dSq < closestDistSq) {
+        closestDistSq = dSq;
+        closestT = t;
+        closestPoint = p;
+      }
+    }
+
+    const step = 1 / (samples * 4);
+    for (let offset = -step * 2; offset <= step * 2; offset += step * 0.5) {
+      const t = (closestT + offset + 1) % 1;
+      const p = this.curve.getPointAt(t);
+      const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+      if (dSq < closestDistSq) {
+        closestDistSq = dSq;
+        closestT = t;
+        closestPoint = p;
+      }
+    }
+
+    const tangent = this.curve.getTangentAt(closestT).normalize();
+    const up = new THREE.Vector3(0, 1, 0);
+    const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+    const toCar = new THREE.Vector3().subVectors(position, closestPoint);
+    const lateralDist = toCar.dot(binormal);
+    const halfW = this.roadWidth / 2;
+
+    return {
+      t: closestT,
+      trackPoint: closestPoint,
+      tangent,
+      binormal,
+      lateralDist,
+      isOffRoad: Math.abs(lateralDist) > halfW,
+      isWallCollision: Math.abs(lateralDist) > halfW + 0.12,
+    };
+  }
+
+  checkCollision(nextX, nextZ, carHeading = 0) {
+    const tempPos = new THREE.Vector3(nextX, 0, nextZ);
+    const info = this.getTrackTelemetry(tempPos);
+    if (!info) return { collided: false };
+
+    const halfW = this.roadWidth / 2;
+    // Hard barrier limit: 7.90m (strictly inside the 8.05m physical steel rail)
+    const barrierLimit = halfW + 0.90;
+
+    const tangentHeading = Math.atan2(info.tangent.x, info.tangent.z);
+    const headingVal = (typeof carHeading === 'number') ? carHeading : 0;
+    const relAngle = headingVal - tangentHeading;
+
+    // Maximum extent from car center to any corner (chassis half-width 1.10m, half-length 2.15m)
+    const maxExtent = Math.abs(Math.cos(relAngle)) * 1.10 + Math.abs(Math.sin(relAngle)) * 2.15;
+    const maxCenterDist = Math.max(1.5, barrierLimit - maxExtent);
+
+    if (Math.abs(info.lateralDist) > maxCenterDist) {
+      const sign = Math.sign(info.lateralDist);
+      const clampedPos = info.trackPoint.clone().addScaledVector(info.binormal, sign * maxCenterDist);
+
+      return {
+        collided: true,
+        clampedX: clampedPos.x,
+        clampedZ: clampedPos.z,
+        normalX: -info.binormal.x * sign,
+        normalZ: -info.binormal.z * sign,
+        tangentHeading,
+        lateralDist: info.lateralDist,
+        maxAllowedDist: maxCenterDist,
+      };
+    }
+
+    return { collided: false };
+  }
+
+
+
+  dispose() {
+    this.disposables.forEach((item) => {
+      if (item.dispose) item.dispose();
+    });
+    this.disposables = [];
+
+    this.textures.forEach((tex) => {
+      if (tex && tex.dispose) tex.dispose();
+    });
+    this.textures = [];
+  }
+}

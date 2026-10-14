@@ -23,10 +23,16 @@ export default function NitroGame({
     drawCalls: 0,
     triangles: 0,
     isReversing: false,
+    isDrifting: false,
+    driftScore: 0,
+    driftMultiplier: 1.0,
+    driftComboActive: false,
+    racePosition: 2,
+    trackProgress: 0,
   });
 
   const primaryPlayer = players?.[0];
-  const playerColor = primaryPlayer?.color || '#00F0FF';
+  const playerColor = primaryPlayer?.color || '#9a6bb2'; // Lavender/purple default matching screenshot
 
   // Keyboard R for quick reset
   useEffect(() => {
@@ -46,6 +52,7 @@ export default function NitroGame({
     try {
       const engine = new NitroEngine({
         container: containerRef.current,
+        playerColor: playerColor,
         onTelemetryUpdate: (data) => {
           setTelemetry(data);
         },
@@ -76,7 +83,7 @@ export default function NitroGame({
         engineRef.current = null;
       }
     };
-  }, []);
+  }, [playerColor]);
 
   // Listen for mobile controller inputs via PlayPal socket
   useEffect(() => {
@@ -116,7 +123,7 @@ export default function NitroGame({
         height: '100%',
         flex: 1,
         minHeight: '700px',
-        background: '#0a0d14',
+        background: '#150a0a',
         overflow: 'hidden',
         userSelect: 'none',
       }}
@@ -142,7 +149,7 @@ export default function NitroGame({
             left: 0,
             width: '100%',
             height: '100%',
-            background: '#0a0d14',
+            background: '#1f0d0b',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -154,15 +161,15 @@ export default function NitroGame({
             style={{
               width: 50,
               height: 50,
-              border: '3px solid rgba(0, 240, 255, 0.2)',
-              borderTop: '3px solid #00F0FF',
+              border: '3px solid rgba(255, 120, 50, 0.2)',
+              borderTop: '3px solid #ff7a30',
               borderRadius: '50%',
               animation: 'spin 0.8s linear infinite',
               marginBottom: 20,
             }}
           />
-          <h3 style={{ color: '#fff', fontSize: '1.2rem', fontWeight: 800, letterSpacing: 1 }}>
-            INITIALIZING 3D COMBAT ARENA...
+          <h3 style={{ color: '#fff', fontSize: '1.2rem', fontWeight: 800, letterSpacing: 1.5 }}>
+            INITIALIZING NITRO MAYHEM...
           </h3>
           <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
         </div>
@@ -177,7 +184,7 @@ export default function NitroGame({
             left: 0,
             width: '100%',
             height: '100%',
-            background: 'rgba(10, 13, 20, 0.95)',
+            background: 'rgba(25, 10, 10, 0.95)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -199,26 +206,28 @@ export default function NitroGame({
             <h3 style={{ color: '#FF3366', fontSize: '1.4rem', fontWeight: 800, marginBottom: 12 }}>
               3D Rendering Failed
             </h3>
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: 24 }}>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: 24, lineHeight: 1.5 }}>
               {errorMessage}
             </p>
             <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
               <button
                 onClick={() => window.location.reload()}
-                className="arcade-btn"
+                className="arcade-btn arcade-btn-primary"
                 style={{ display: 'flex', alignItems: 'center', gap: 8 }}
               >
-                <RotateCcw size={16} /> Retry
+                <RotateCcw size={16} /> Reload Game
               </button>
-              <button onClick={onBackToLobby} className="arcade-btn arcade-btn-secondary">
-                Exit to Lobby
-              </button>
+              {onBackToLobby && (
+                <button onClick={onBackToLobby} className="arcade-btn arcade-btn-secondary">
+                  Back to Lobby
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Sleek Cyber-Arcade HUD */}
+      {/* Modern Canyon Drift HUD */}
       {!isLoading && !errorMessage && (
         <NitroHUD
           telemetry={telemetry}
