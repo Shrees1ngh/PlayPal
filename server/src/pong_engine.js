@@ -54,6 +54,7 @@ export class PongEngine {
     this.loopInterval = null;
     this.countdownTimer = null;
     this.pauseTimeout = null;
+    this.lastTick = performance.now();
 
     this.resolvePlayerSlots();
     this.startCountdown();
@@ -115,14 +116,26 @@ export class PongEngine {
 
     this.resolvePlayerSlots();
 
-    const pIdx = Number(inputEvent.playerIndex);
-    const pId = inputEvent.playerId;
-
     let targetPaddle = null;
-    if (pIdx === 1 || (pId && this.p1.id === pId)) {
-      targetPaddle = this.p1;
-    } else if (pIdx === 2 || (pId && this.p2.id === pId)) {
-      targetPaddle = this.p2;
+
+    if (inputEvent.playerId) {
+      // Verified controller input: player ID must match assigned paddle slot
+      if (this.p1.id && inputEvent.playerId === this.p1.id) {
+        targetPaddle = this.p1;
+      } else if (this.p2.id && inputEvent.playerId === this.p2.id) {
+        targetPaddle = this.p2;
+      } else if (!this.p1.id && Number(inputEvent.playerIndex) === 1) {
+        this.p1.id = inputEvent.playerId;
+        targetPaddle = this.p1;
+      } else if (!this.p2.id && Number(inputEvent.playerIndex) === 2) {
+        this.p2.id = inputEvent.playerId;
+        targetPaddle = this.p2;
+      }
+    } else {
+      // Display keyboard fallback or unit-test input with playerIndex
+      const pIdx = Number(inputEvent.playerIndex);
+      if (pIdx === 1) targetPaddle = this.p1;
+      else if (pIdx === 2) targetPaddle = this.p2;
     }
 
     if (!targetPaddle) return;
@@ -138,14 +151,14 @@ export class PongEngine {
     } else if (type === 'JOYSTICK') {
       const dy = Number(inputEvent.y);
       if (!isNaN(dy) && Math.abs(dy) > 0.06) {
-        targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dy * 18));
+        targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dy * 24));
       }
     } else if (type === 'BTN_DOWN') {
       const btn = String(inputEvent.btn || '').toUpperCase();
       const dir = btn === 'UP' ? -1 : btn === 'DOWN' ? 1 : 0;
       targetPaddle.btnDir = dir;
       if (dir !== 0) {
-        targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dir * 36));
+        targetPaddle.targetY = Math.max(10, Math.min(maxPaddleY - 10, targetPaddle.targetY + dir * 40));
       }
     } else if (type === 'BTN_UP') {
       targetPaddle.btnDir = 0;
@@ -153,7 +166,8 @@ export class PongEngine {
   }
 
   handleAction(action) {
-    if (action === 'rematch') {
+    // Rematch is ONLY permitted when the match has concluded (MATCH_OVER)
+    if (action === 'rematch' && this.state === 'MATCH_OVER') {
       this.scores = { p1: 0, p2: 0 };
       this.winner = null;
       this.p1.y = 245;
@@ -167,19 +181,26 @@ export class PongEngine {
   tick() {
     const maxPaddleY = HEIGHT - PADDLE_HEIGHT;
 
+    // Delta time calculation normalized to 60 FPS (1.0 = 16.667ms)
+    // Ensures ball speed strictly matches 390 px/s even under Render CPU jitter
+    const now = performance.now();
+    const elapsedMs = this.lastTick ? (now - this.lastTick) : 33.333;
+    this.lastTick = now;
+    const dt = Math.max(0.6, Math.min(4.8, elapsedMs / 16.667));
+
     // 1. Advance paddles with continuous button movement & lerp toward targetY
     for (const p of [this.p1, this.p2]) {
       if (p.btnDir !== 0) {
-        p.targetY = Math.max(10, Math.min(maxPaddleY - 10, p.targetY + p.btnDir * 14));
+        p.targetY = Math.max(10, Math.min(maxPaddleY - 10, p.targetY + p.btnDir * 18 * dt));
       }
-      p.y += (p.targetY - p.y) * 0.45;
+      p.y += (p.targetY - p.y) * Math.min(1.0, 0.45 * dt);
       p.y = Math.max(10, Math.min(maxPaddleY - 10, p.y));
     }
 
     // 2. Active ball simulation
     if (this.state === 'ACTIVE') {
-      this.ball.x += this.ball.vx;
-      this.ball.y += this.ball.vy;
+      this.ball.x += this.ball.vx * dt;
+      this.ball.y += this.ball.vy * dt;
 
       // Wall reflections (Top / Bottom)
       if (this.ball.y <= BALL_RADIUS + 6) {

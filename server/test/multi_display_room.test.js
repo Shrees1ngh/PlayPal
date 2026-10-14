@@ -1,218 +1,290 @@
-import { test, describe } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
+import { io as Client } from 'socket.io-client';
+import { httpServer, io, rooms } from '../src/index.js';
+import { PongEngine } from '../src/pong_engine.js';
 
-describe('Multi-Display Room Architecture & Session Synchronization', () => {
-  const rooms = new Map();
-  const socketToRoom = new Map();
-  const socketToMeta = new Map();
+describe('Multi-Display Room Architecture & Live Socket Integration Tests', () => {
+  let serverPort;
+  let serverUrl;
+  const activeClients = [];
 
-  function createRoom(socketId, hostToken, requestedCode) {
-    if (requestedCode && hostToken && rooms.has(requestedCode)) {
-      const existing = rooms.get(requestedCode);
-      if (existing.hostToken === hostToken) {
-        if (existing.destroyTimeout) {
-          clearTimeout(existing.destroyTimeout);
-          existing.destroyTimeout = null;
-        }
-        existing.ownerSocketId = socketId;
-        existing.hostSocketId = socketId;
-        if (!existing.displaySockets) existing.displaySockets = new Set();
-        existing.displaySockets.add(socketId);
+  const createClient = () => {
+    const client = Client(serverUrl, {
+      transports: ['websocket'],
+      forceNew: true,
+      reconnection: false,
+    });
+    activeClients.push(client);
+    return client;
+  };
 
-        socketToRoom.set(socketId, requestedCode);
-        socketToMeta.set(socketId, { role: 'display', isOwner: true });
-        return { success: true, roomCode: requestedCode, isOwner: true, room: existing, reclaimed: true };
+  const waitConnect = (socket) => {
+    if (socket.connected) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Connection timeout')), 4000);
+      socket.once('connect', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.once('connect_error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  };
+
+  before(async () => {
+    await new Promise((resolve) => {
+      httpServer.listen(0, '127.0.0.1', () => {
+        serverPort = httpServer.address().port;
+        serverUrl = `http://127.0.0.1:${serverPort}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    for (const c of activeClients) {
+      try {
+        c.disconnect();
+        c.close();
+      } catch (e) {}
+    }
+    for (const r of rooms.values()) {
+      if (r.destroyTimeout) clearTimeout(r.destroyTimeout);
+      if (r.pong) r.pong.destroy();
+      for (const p of r.players.values()) {
+        if (p.disconnectTimeout) clearTimeout(p.disconnectTimeout);
       }
     }
-
-    const code = requestedCode || crypto.randomBytes(2).toString('hex').toUpperCase();
-    const newHostToken = hostToken || crypto.randomUUID();
-    const newRoom = {
-      code,
-      hostToken: newHostToken,
-      ownerSocketId: socketId,
-      hostSocketId: socketId,
-      displaySockets: new Set([socketId]),
-      activeGame: 'lobby',
-      destroyTimeout: null,
-      players: new Map(),
-    };
-
-    rooms.set(code, newRoom);
-    socketToRoom.set(socketId, code);
-    socketToMeta.set(socketId, { role: 'display', isOwner: true });
-
-    return { success: true, roomCode: code, hostToken: newHostToken, isOwner: true, room: newRoom, reclaimed: false };
-  }
-
-  function joinSecondaryDisplay(socketId, roomCode) {
-    const cleanCode = typeof roomCode === 'string' ? roomCode.toUpperCase().trim() : '';
-    const room = rooms.get(cleanCode);
-    if (!room) {
-      return { success: false, error: 'Room not found' };
+    rooms.clear();
+    if (io) {
+      try {
+        io.disconnectSockets(true);
+      } catch (e) {}
+      await new Promise((resolve) => io.close(resolve));
     }
-
-    if (!room.displaySockets) room.displaySockets = new Set();
-    room.displaySockets.add(socketId);
-
-    socketToRoom.set(socketId, cleanCode);
-    socketToMeta.set(socketId, { role: 'display', isOwner: false });
-
-    return {
-      success: true,
-      roomCode: cleanCode,
-      isOwner: false,
-      activeGame: room.activeGame,
-      players: Array.from(room.players.values()),
-    };
-  }
-
-  function setGame(socketId, gameId) {
-    const roomCode = socketToRoom.get(socketId);
-    const room = rooms.get(roomCode);
-    const meta = socketToMeta.get(socketId);
-    const isOwner = meta?.isOwner || room?.ownerSocketId === socketId;
-
-    if (!room || !isOwner) {
-      return { success: false, error: 'Not room owner or room not found' };
-    }
-
-    const ALLOWED = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz', 'pong']);
-    if (!ALLOWED.has(gameId)) {
-      return { success: false, error: 'Invalid gameId' };
-    }
-
-    room.activeGame = gameId;
-    return { success: true, activeGame: gameId, broadcastTargets: Array.from(room.displaySockets) };
-  }
-
-  function kickPlayer(socketId, targetPlayerId) {
-    const roomCode = socketToRoom.get(socketId);
-    const room = rooms.get(roomCode);
-    const meta = socketToMeta.get(socketId);
-    const isOwner = meta?.isOwner || room?.ownerSocketId === socketId;
-
-    if (!room || !isOwner) {
-      return { success: false, error: 'Unauthorized' };
-    }
-
-    const player = room.players.get(targetPlayerId);
-    if (!player) return { success: false, error: 'Player not found' };
-
-    room.players.delete(targetPlayerId);
-    return {
-      success: true,
-      remainingPlayers: Array.from(room.players.values()),
-      broadcastDisplays: Array.from(room.displaySockets),
-    };
-  }
-
-  function handleDisconnect(socketId) {
-    const meta = socketToMeta.get(socketId);
-    const roomCode = socketToRoom.get(socketId);
-    const room = rooms.get(roomCode);
-    if (!room) return { roomDeleted: false };
-
-    if (meta?.role === 'display') {
-      room.displaySockets.delete(socketId);
-      const wasOwner = meta.isOwner || room.ownerSocketId === socketId;
-
-      if (wasOwner) {
-        // Owner disconnected -> start grace period
-        room.destroyTimeout = 'PENDING_OWNER_TIMEOUT';
-        return { roomDeleted: false, ownerDisconnected: true, remainingDisplays: room.displaySockets.size };
-      } else {
-        // Secondary display disconnected
-        return { roomDeleted: false, ownerDisconnected: false, remainingDisplays: room.displaySockets.size };
-      }
-    }
-    return { roomDeleted: false };
-  }
-
-  test('Owner creates room: assigned ownerSocketId and added to displaySockets', () => {
-    const res = createRoom('laptop-A-socket', null, 'TEST1');
-    assert.equal(res.success, true);
-    assert.equal(res.isOwner, true);
-    assert.equal(res.room.ownerSocketId, 'laptop-A-socket');
-    assert.ok(res.room.displaySockets.has('laptop-A-socket'));
-    assert.equal(res.room.displaySockets.size, 1);
   });
 
-  test('Secondary display joins existing room: added to displaySockets with isOwner: false', () => {
-    const res = joinSecondaryDisplay('laptop-B-socket', 'TEST1');
-    assert.equal(res.success, true);
-    assert.equal(res.isOwner, false);
+  test('Owner creates room and secondary display joins with roomCode: both tracked in displaySockets', async () => {
+    const host = createClient();
+    await waitConnect(host);
 
-    const room = rooms.get('TEST1');
-    assert.equal(room.displaySockets.size, 2);
-    assert.ok(room.displaySockets.has('laptop-A-socket'));
-    assert.ok(room.displaySockets.has('laptop-B-socket'));
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    assert.equal(createRes.success, true);
+    assert.equal(createRes.isOwner, true);
+    const roomCode = createRes.roomCode;
+
+    const display = createClient();
+    await waitConnect(display);
+
+    const joinRes = await new Promise((r) => display.emit('room:join_display', { roomCode }, r));
+    assert.equal(joinRes.success, true);
+    assert.equal(joinRes.isOwner, false);
+
+    const liveRoom = rooms.get(roomCode);
+    assert.ok(liveRoom.displaySockets.has(host.id));
+    assert.ok(liveRoom.displaySockets.has(display.id));
+    assert.equal(liveRoom.displaySockets.size, 2);
   });
 
-  test('Secondary display fails to join non-existent room', () => {
-    const res = joinSecondaryDisplay('laptop-C-socket', 'NON_EXISTENT');
-    assert.equal(res.success, false);
-    assert.equal(res.error, 'Room not found');
+  test('Non-owner secondary display cannot change game mode', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    const display = createClient();
+    await waitConnect(display);
+    await new Promise((r) => display.emit('room:join_display', { roomCode }, r));
+
+    // Secondary display attempts to switch game mode
+    const setGameRes = await new Promise((r) => display.emit('room:set_game', { gameId: 'pong' }, r));
+    assert.equal(setGameRes.success, false);
+    assert.match(setGameRes.error, /Not room owner/);
+
+    const liveRoom = rooms.get(roomCode);
+    assert.equal(liveRoom.activeGame, 'lobby'); // Remains unchanged
   });
 
-  test('Non-owner secondary display cannot change game mode', () => {
-    const res = setGame('laptop-B-socket', 'pong');
-    assert.equal(res.success, false);
-    assert.match(res.error, /Not room owner/);
+  test('Owner changes game to pong: all displays receive game:changed and pong:sync', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
 
-    const room = rooms.get('TEST1');
-    assert.equal(room.activeGame, 'lobby'); // Unchanged
+    const display = createClient();
+    await waitConnect(display);
+    await new Promise((r) => display.emit('room:join_display', { roomCode }, r));
+
+    let displayGotGameChanged = false;
+    display.once('game:changed', ({ gameId }) => {
+      if (gameId === 'pong') displayGotGameChanged = true;
+    });
+
+    const hostSyncPromise = new Promise((resolve) => host.once('pong:sync', resolve));
+    const displaySyncPromise = new Promise((resolve) => display.once('pong:sync', resolve));
+
+    const launchRes = await new Promise((r) => host.emit('room:set_game', { gameId: 'pong' }, r));
+    assert.equal(launchRes.success, true);
+
+    const [hostSnap, displaySnap] = await Promise.all([hostSyncPromise, displaySyncPromise]);
+    assert.equal(displayGotGameChanged, true);
+    assert.ok(hostSnap.seq >= 1);
+    assert.ok(displaySnap.seq >= 1);
+    assert.equal(hostSnap.state, 'COUNTDOWN');
+    assert.equal(displaySnap.state, 'COUNTDOWN');
   });
 
-  test('Room owner can change game mode and change targets all displays', () => {
-    const res = setGame('laptop-A-socket', 'pong');
-    assert.equal(res.success, true);
-    assert.equal(res.activeGame, 'pong');
-    assert.deepEqual(res.broadcastTargets.sort(), ['laptop-A-socket', 'laptop-B-socket'].sort());
+  test('SECURITY FIX #1: Mobile player cannot forge paddle inputs via pong:input', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    // Launch pong
+    await new Promise((r) => host.emit('room:set_game', { gameId: 'pong' }, r));
+
+    // Player 2 (Bob) joins as mobile controller
+    const p2 = createClient();
+    await waitConnect(p2);
+    await new Promise((r) => p2.emit('room:join', { roomCode, name: 'Bob' }, r));
+
+    const liveRoom = rooms.get(roomCode);
+    const engine = liveRoom.pong;
+    const initialP1Y = engine.p1.targetY; // 245
+
+    // Bob tries to forge input for Player 1 via pong:input
+    p2.emit('pong:input', { playerIndex: 1, type: 'BTN_DOWN', btn: 'UP' });
+
+    // Wait a brief moment to confirm rejection
+    await new Promise((r) => setTimeout(r, 80));
+
+    // P1 targetY must NOT change because p2 is not a display role!
+    assert.equal(engine.p1.targetY, initialP1Y, 'Player cannot forge P1 paddle via pong:input');
   });
 
-  test('Non-owner secondary display cannot kick player', () => {
-    const room = rooms.get('TEST1');
-    room.players.set('p1-token', { id: 'p1-token', name: 'Alice', playerIndex: 1 });
+  test('SECURITY FIX #1: Controller inputs are strictly isolated by session identity', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
 
-    const res = kickPlayer('laptop-B-socket', 'p1-token');
-    assert.equal(res.success, false);
-    assert.equal(room.players.has('p1-token'), true);
+    await new Promise((r) => host.emit('room:set_game', { gameId: 'pong' }, r));
+
+    // Alice joins as P1
+    const p1 = createClient();
+    await waitConnect(p1);
+    await new Promise((r) => p1.emit('room:join', { roomCode, name: 'Alice' }, r));
+
+    // Bob joins as P2
+    const p2 = createClient();
+    await waitConnect(p2);
+    await new Promise((r) => p2.emit('room:join', { roomCode, name: 'Bob' }, r));
+
+    const liveRoom = rooms.get(roomCode);
+    const engine = liveRoom.pong;
+
+    // Bob moves his paddle (P2)
+    p2.emit('controller:input', { type: 'PADDLE_MOVE', y: 0.9 });
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.ok(engine.p2.targetY > 400, 'Bob should move P2 paddle');
+    assert.equal(engine.p1.targetY, 245, 'Alice (P1) paddle must remain unaffected');
+
+    // Bob tries to send PADDLE_MOVE with forged playerIndex: 1
+    p2.emit('controller:input', { type: 'PADDLE_MOVE', y: 0.05, playerIndex: 1 });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Because Bob's server session maps to P2, P1 paddle MUST NOT be moved to 0.05!
+    assert.equal(engine.p1.targetY, 245, 'Alice (P1) paddle must not move when Bob forges playerIndex');
   });
 
-  test('Room owner can kick player and broadcast update to all displays', () => {
-    const res = kickPlayer('laptop-A-socket', 'p1-token');
-    assert.equal(res.success, true);
-    assert.equal(res.remainingPlayers.length, 0);
-    assert.deepEqual(res.broadcastDisplays.sort(), ['laptop-A-socket', 'laptop-B-socket'].sort());
+  test('SECURITY FIX #2: Rematch cannot be triggered mid-match or by mobile players', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    await new Promise((r) => host.emit('room:set_game', { gameId: 'pong' }, r));
+
+    const p1 = createClient();
+    await waitConnect(p1);
+    await new Promise((r) => p1.emit('room:join', { roomCode, name: 'Alice' }, r));
+
+    const liveRoom = rooms.get(roomCode);
+    const engine = liveRoom.pong;
+    engine.state = 'ACTIVE';
+    engine.scores = { p1: 3, p2: 2 };
+
+    // Mobile player tries to send rematch
+    p1.emit('pong:action', { action: 'rematch' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(engine.scores.p1, 3, 'Mobile player cannot trigger rematch');
+    assert.equal(engine.state, 'ACTIVE');
+
+    // Host tries to send rematch while match is ACTIVE (mid-match)
+    host.emit('pong:action', { action: 'rematch' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(engine.scores.p1, 3, 'Rematch is blocked while match is ACTIVE');
+    assert.equal(engine.state, 'ACTIVE');
+
+    // Once match has concluded (MATCH_OVER), host rematch succeeds
+    engine.state = 'MATCH_OVER';
+    host.emit('pong:action', { action: 'rematch' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(engine.scores.p1, 0, 'Rematch succeeds only when MATCH_OVER');
+    assert.equal(engine.state, 'COUNTDOWN');
   });
 
-  test('Secondary display disconnect does not kill room or owner status', () => {
-    const res = handleDisconnect('laptop-B-socket');
-    assert.equal(res.ownerDisconnected, false);
-    assert.equal(res.remainingDisplays, 1);
+  test('SECURITY FIX #5: Secondary display cannot broadcast arbitrary game:event to controllers', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
 
-    const room = rooms.get('TEST1');
-    assert.ok(room.displaySockets.has('laptop-A-socket'));
-    assert.ok(!room.displaySockets.has('laptop-B-socket'));
-    assert.equal(room.destroyTimeout, null);
+    const display = createClient();
+    await waitConnect(display);
+    await new Promise((r) => display.emit('room:join_display', { roomCode }, r));
+
+    const p1 = createClient();
+    await waitConnect(p1);
+    await new Promise((r) => p1.emit('room:join', { roomCode, name: 'Alice' }, r));
+
+    let phoneGotFakeEvent = false;
+    p1.on('game:event', (ev) => {
+      if (ev.type === 'FAKE_SECONDARY_EVENT') phoneGotFakeEvent = true;
+    });
+
+    // Secondary display sends fake game:event
+    display.emit('game:event', { type: 'FAKE_SECONDARY_EVENT' });
+    await new Promise((r) => setTimeout(r, 100));
+
+    assert.equal(phoneGotFakeEvent, false, 'Secondary display cannot emit game:event to controllers');
   });
 
-  test('Owner disconnect triggers grace period, and owner reconnect restores ownership and re-links displays', () => {
-    const discRes = handleDisconnect('laptop-A-socket');
-    assert.equal(discRes.ownerDisconnected, true);
+  test('PHYSICS SPEED FIX #3: PongEngine uses dt stepping preserving ~390 px/s arena speed', () => {
+    const engine = new PongEngine('SPEED_TEST', () => {}, new Map());
+    engine.state = 'ACTIVE';
+    engine.ball.x = 500;
+    engine.ball.vx = 6.5; // Initial horizontal speed
+    engine.ball.vy = 0;
 
-    const room = rooms.get('TEST1');
-    assert.ok(room.destroyTimeout !== null);
+    // Simulate 33.3ms tick (30 Hz interval)
+    engine.lastTick = performance.now() - 33.333;
+    engine.tick();
 
-    // Laptop A re-opens or reconnects with hostToken
-    const reclaimRes = createRoom('laptop-A-reconnected', room.hostToken, 'TEST1');
-    assert.equal(reclaimRes.success, true);
-    assert.equal(reclaimRes.reclaimed, true);
-    assert.equal(reclaimRes.isOwner, true);
-    assert.equal(room.ownerSocketId, 'laptop-A-reconnected');
-    assert.equal(room.destroyTimeout, null); // Timeout cancelled
-    assert.ok(room.displaySockets.has('laptop-A-reconnected'));
+    // At 30 Hz (dt = 33.333 / 16.667 = 2.0), displacement per tick should be approx 13px (390 px/s)
+    const displacement = engine.ball.x - 500;
+    assert.ok(
+      displacement >= 12.0 && displacement <= 14.5,
+      `Expected ~13px per 33ms tick, got ${displacement.toFixed(2)}px`
+    );
+
+    engine.destroy();
   });
 });

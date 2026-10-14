@@ -296,28 +296,41 @@ io.on('connection', (socket) => {
   socket.on('pong:action', ({ action } = {}) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (room?.pong) {
-      room.pong.handleAction(action);
-    }
+    const meta = socketToMeta.get(socket.id);
+    // Only authorized displays in this room can trigger pong actions (e.g. rematch)
+    if (!room?.pong || meta?.role !== 'display' || !room.displaySockets?.has(socket.id)) return;
+    room.pong.handleAction(action);
   });
 
   socket.on('pong:input', (data) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
-    if (room?.pong && data) {
-      room.pong.handleInput(data);
-    }
+    const meta = socketToMeta.get(socket.id);
+    // ONLY authorized displays in this room can send keyboard fallback inputs!
+    // Mobile controller players MUST send inputs through verified controller:input
+    if (!room?.pong || meta?.role !== 'display' || !room.displaySockets?.has(socket.id)) return;
+    const pIdx = Number(data?.playerIndex);
+    if (pIdx !== 1 && pIdx !== 2) return;
+    if (data?.type !== 'BTN_DOWN' && data?.type !== 'BTN_UP') return;
+
+    room.pong.handleInput({
+      type: data.type,
+      btn: String(data.btn || '').slice(0, 10),
+      playerIndex: pIdx,
+      isDisplayFallback: true
+    });
   });
 
   socket.on('game:event', (payload) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
+    const meta = socketToMeta.get(socket.id);
     if (!room || !payload || typeof payload !== 'object') return;
 
-    // Verify socket is an authorized display in this room
-    if (!room.displaySockets || !room.displaySockets.has(socket.id)) {
-      if (room.hostSocketId !== socket.id && room.ownerSocketId !== socket.id) return;
-    }
+    // ONLY the room owner display is authorized to broadcast game:event!
+    // Secondary displays are read-only observers
+    const isOwner = meta?.isOwner || room.ownerSocketId === socket.id || room.hostSocketId === socket.id;
+    if (!isOwner) return;
 
     // If targeted to a specific player (e.g. TANK_HIT or TANK_POWERUP)
     if (payload.targetPlayerId) {
@@ -712,11 +725,17 @@ if (fs.existsSync(distPath)) {
   });
 }
 
-httpServer.listen(PORT, '0.0.0.0', () => {
-  const lanIp = getLanIp();
-  console.log(`\n======================================================`);
-  console.log(`🚀 PlayPal Server running at http://localhost:${PORT}`);
-  console.log(`📡 Local Network (LAN): http://${lanIp}:${PORT}`);
-  console.log(`📱 Connect phones to http://${lanIp}:5173/controller`);
-  console.log(`======================================================\n`);
-});
+export { app, httpServer, io, rooms };
+
+const isTestEnv = process.env.NODE_ENV === 'test' || process.argv.some((arg) => arg.includes('test'));
+
+if (!isTestEnv) {
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    const lanIp = getLanIp();
+    console.log(`\n======================================================`);
+    console.log(`🚀 PlayPal Server running at http://localhost:${PORT}`);
+    console.log(`📡 Local Network (LAN): http://${lanIp}:${PORT}`);
+    console.log(`📱 Connect phones to http://${lanIp}:5173/controller`);
+    console.log(`======================================================\n`);
+  });
+}

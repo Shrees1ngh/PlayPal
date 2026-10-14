@@ -136,10 +136,20 @@ export default function PongGame({ players, socket, onBackToLobby, onGameWin }) 
     }
   };
 
+  const lastSeqRef = useRef(0);
+
   // Authoritative Server Snapshot Listener
   useEffect(() => {
     const handleSync = (snapshot) => {
       if (!snapshot || typeof snapshot !== 'object') return;
+
+      // Versioned snapshot sequence check: drop late or out-of-order packets
+      if (typeof snapshot.seq === 'number') {
+        if (snapshot.seq < lastSeqRef.current && (lastSeqRef.current - snapshot.seq < 10000)) {
+          return;
+        }
+        lastSeqRef.current = snapshot.seq;
+      }
 
       engineRef.current.target = snapshot;
 
