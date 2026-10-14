@@ -358,7 +358,27 @@ export default function HostScreen() {
           const game = getGameById(activeGame);
           if (!game) return null;
           const Component = game.HostComponent;
-          return <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} isOwner={isOwner} />;
+          return (
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+              {!isOwner && activeGame !== 'pong' && (
+                <div
+                  style={{
+                    background: 'rgba(255, 180, 0, 0.12)',
+                    borderBottom: '1px solid rgba(255, 180, 0, 0.4)',
+                    color: 'var(--neon-yellow)',
+                    padding: '8px 16px',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    textAlign: 'center',
+                    letterSpacing: 0.5,
+                  }}
+                >
+                  ⚡ Multi-screen synchronized physics is active for Pong Arena. {game.name} is currently running primarily on the main host screen.
+                </div>
+              )}
+              <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} isOwner={isOwner} />
+            </div>
+          );
         })()}
 
         {activeGame === 'lobby' && (

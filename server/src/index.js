@@ -133,6 +133,20 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', activeRooms: rooms.size });
 });
 
+// Rate limiting map for room join attempts (brute-force mitigation)
+const joinAttempts = new Map();
+function isJoinRateLimited(key) {
+  const now = Date.now();
+  const record = joinAttempts.get(key) || { count: 0, resetAt: now + 60000 };
+  if (now > record.resetAt) {
+    record.count = 0;
+    record.resetAt = now + 60000;
+  }
+  record.count += 1;
+  joinAttempts.set(key, record);
+  return record.count > 20; // 20 attempts/min threshold
+}
+
 io.on('connection', (socket) => {
   // --- HOST / DISPLAY HANDLERS ---
   
@@ -216,6 +230,14 @@ io.on('connection', (socket) => {
 
   // Secondary display joining an existing room by roomCode
   socket.on('room:join_display', ({ roomCode } = {}, callback) => {
+    const clientKey = socket.handshake?.address || socket.id;
+    if (isJoinRateLimited(clientKey)) {
+      if (typeof callback === 'function') {
+        callback({ success: false, error: 'Too many join attempts. Please wait 1 minute.' });
+      }
+      return;
+    }
+
     const cleanCode = typeof roomCode === 'string' ? roomCode.toUpperCase().trim() : '';
     const room = rooms.get(cleanCode);
 
@@ -225,6 +247,9 @@ io.on('connection', (socket) => {
       }
       return;
     }
+
+    // Clear rate limit on successful room find
+    joinAttempts.delete(clientKey);
 
     if (!room.displaySockets) {
       room.displaySockets = new Set();
@@ -236,6 +261,26 @@ io.on('connection', (socket) => {
     socket.join(cleanCode);
 
     console.log(`[SECONDARY DISPLAY JOINED] Socket ${socket.id} joined Room ${cleanCode} (Total displays: ${room.displaySockets.size})`);
+
+    // If pong is currently active, immediately send latest snapshot to the newly joined display
+    if (room.activeGame === 'pong' && room.pong) {
+      socket.emit('pong:sync', {
+        seq: room.pong.seq,
+        state: room.pong.state,
+        countdown: room.pong.countdown,
+        scores: { ...room.pong.scores },
+        winner: room.pong.winner,
+        ball: {
+          x: Math.round(room.pong.ball.x * 10) / 10,
+          y: Math.round(room.pong.ball.y * 10) / 10,
+          vx: Math.round(room.pong.ball.vx * 10) / 10,
+          vy: Math.round(room.pong.ball.vy * 10) / 10,
+        },
+        p1: { y: Math.round(room.pong.p1.y * 10) / 10 },
+        p2: { y: Math.round(room.pong.p2.y * 10) / 10 },
+        event: null,
+      });
+    }
 
     if (typeof callback === 'function') {
       callback({
@@ -297,8 +342,9 @@ io.on('connection', (socket) => {
     const roomCode = socketToRoom.get(socket.id);
     const room = rooms.get(roomCode);
     const meta = socketToMeta.get(socket.id);
-    // Only authorized displays in this room can trigger pong actions (e.g. rematch)
-    if (!room?.pong || meta?.role !== 'display' || !room.displaySockets?.has(socket.id)) return;
+    const isOwner = meta?.isOwner || room?.ownerSocketId === socket.id;
+    // Only authorized owner display in this room can trigger pong actions (e.g. rematch)
+    if (!room?.pong || !isOwner) return;
     room.pong.handleAction(action);
   });
 
