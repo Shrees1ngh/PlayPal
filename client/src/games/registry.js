@@ -4,6 +4,7 @@ import DrawGame from './DrawGame';
 import PlaygroundGame from './PlaygroundGame';
 import QuizGame from './QuizGame';
 import PongGame from './PongGame';
+import NitroGame from './nitro/NitroGame';
 
 import ReactionController from '../components/controllers/ReactionController';
 import TankController from '../components/controllers/TankController';
@@ -11,6 +12,7 @@ import DrawController from '../components/controllers/DrawController';
 import PlaygroundController from '../components/controllers/PlaygroundController';
 import QuizController from '../components/controllers/QuizController';
 import PongController from '../components/controllers/PongController';
+import NitroController from '../components/controllers/NitroController';
 
 export const GAMES = [
   {
@@ -180,6 +182,37 @@ export const GAMES = [
     ],
     HostComponent: PlaygroundGame,
     ControllerComponent: PlaygroundController,
+    inputEvents: ['JOYSTICK', 'BTN_DOWN', 'BTN_UP'],
+    lifecycle: {
+      init: () => {},
+      cleanup: () => {},
+    },
+  },
+  {
+    id: 'nitro',
+    title: 'Nitro Mayhem',
+    badge: '3D VEHICULAR COMBAT',
+    icon: '🏎️',
+    minPlayers: 1,
+    maxPlayers: 4,
+    color: '#00F0FF',
+    borderColor: 'rgba(0, 240, 255, 0.5)',
+    buttonClass: 'arcade-btn',
+    buttonStyle: {
+      background: 'linear-gradient(135deg, #00F0FF, #0055FF)',
+      color: '#030816',
+      boxShadow: '0 6px 20px rgba(0, 240, 255, 0.4)',
+    },
+    description: 'High-speed 3D vehicular combat prototype! Pilot cyber racecars with realistic metallic materials, nitro boost, dynamic chase camera, and industrial arena physics.',
+    instructions: [
+      'Keyboard Drive: W/S or ↑/↓ for Acceleration and Brake/Reverse.',
+      'Keyboard Steer: A/D or ←/→ for analog-style steering response.',
+      'Nitro Surge: Hold SPACE or SHIFT to engage high-voltage boost.',
+      'Reset Position: Press R if stuck against obstacles.',
+      'Smartphone Controller: Steer with analog joystick and hold Drive/Nitro pedals.',
+    ],
+    HostComponent: NitroGame,
+    ControllerComponent: NitroController,
     inputEvents: ['JOYSTICK', 'BTN_DOWN', 'BTN_UP'],
     lifecycle: {
       init: () => {},

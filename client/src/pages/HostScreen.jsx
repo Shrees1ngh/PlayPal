@@ -697,7 +697,7 @@ export default function HostScreen() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, flex: 1 }}>
                   {GAMES.map((game) => {
                     const connectedCount = players.filter((p) => p.connected).length;
-                    const canLaunch = connectedCount >= game.minPlayers;
+                    const canLaunch = connectedCount >= game.minPlayers || (game.id === 'nitro' && isOwner);
 
                     return (
                       <div
@@ -775,7 +775,7 @@ export default function HostScreen() {
                             onClick={() => handleLaunchGame(game.id)}
                             disabled={!canLaunch}
                           >
-                            <Play size={18} /> {canLaunch ? `Launch ${game.title}` : `Need ${game.minPlayers}+ Players (${connectedCount}/${game.minPlayers})`}
+                            <Play size={18} /> {canLaunch ? (connectedCount === 0 && game.id === 'nitro' ? 'Test Drive 3D Prototype' : `Launch ${game.title}`) : `Need ${game.minPlayers}+ Players (${connectedCount}/${game.minPlayers})`}
                           </button>
                         ) : (
                           <button

@@ -11,7 +11,7 @@ import { PongEngine } from './pong_engine.js';
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS_PER_ROOM = 6;
-const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz', 'pong']);
+const ALLOWED_GAMES = new Set(['lobby', 'playground', 'reaction', 'tank', 'draw', 'quiz', 'pong', 'nitro']);
 
 const app = express();
 app.use(cors());
