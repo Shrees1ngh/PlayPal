@@ -24,9 +24,14 @@ export class RivalVehicle {
 
     // Track progression state
     this.t = 0.045; // Start ahead of the player on the road (just like screenshot)
-    this.speed = 28.0; // ~100 km/h
-    this.targetSpeed = 34.0;
+    this.lap = 1;
+    this.cumulativeProgress = 0.045;
+    this.checkpoints = [false, false, false];
+    this.speed = 28.0;
+    this.BASE_SPEED = 38.0; // ~90.5% of player top speed without nitro (42 m/s)
+    this.targetSpeed = 38.0;
     this.laneOffset = 1.8; // Right lane
+    this.actualLaneOffset = 1.8;
     this.heading = 0;
     this.steeringAngle = 0;
     this.isDrifting = false;
@@ -37,27 +42,48 @@ export class RivalVehicle {
     this.updateTransform(0);
   }
 
-  update(dt, playerPos = null) {
+  update(dt, playerProgress = null) {
     if (!this.track || !this.track.curve) return;
 
-    // Adaptive speed: keeps the race exciting (slows slightly if player is far behind, speeds up if player catches up)
-    let dynamicTargetSpeed = this.targetSpeed;
-    if (playerPos) {
-      const distToPlayer = this.position.distanceTo(playerPos);
-      if (distToPlayer > 80) {
-        dynamicTargetSpeed *= 0.85; // Allow player to catch up
-      } else if (distToPlayer < 20) {
-        dynamicTargetSpeed *= 1.15; // Push harder when player is close
+    // Phase 3 Rubber-Banding: signed progress difference
+    let dynamicTargetSpeed = this.BASE_SPEED;
+    if (playerProgress !== null && playerProgress !== undefined) {
+      const progressDiff = playerProgress - this.cumulativeProgress;
+      if (progressDiff > 0) {
+        // Player is ahead: rival speeds up aggressively to stay competitive
+        dynamicTargetSpeed = this.BASE_SPEED + Math.min(6.0, progressDiff * 16.0);
+      } else if (progressDiff < -0.2) {
+        // Rival is far ahead: ease off slightly so player can stay in the fight
+        const ease = Math.min(1.0, (-progressDiff - 0.2) * 3.0);
+        dynamicTargetSpeed = THREE.MathUtils.lerp(this.BASE_SPEED, 32.0, ease);
+      } else {
+        // Close battle: hold full competitive race speed
+        dynamicTargetSpeed = this.BASE_SPEED;
       }
     }
 
-    this.speed += (dynamicTargetSpeed - this.speed) * Math.min(1.0, 1.5 * dt);
+    const accelLerp = 1 - Math.pow(1 - 0.06, dt * 60);
+    this.speed += (dynamicTargetSpeed - this.speed) * accelLerp;
 
     // Advance along track curve
     const trackLength = this.track.trackLength || 1200;
     const progressDelta = (this.speed * dt) / trackLength;
+    const prevT = this.t;
     this.t = (this.t + progressDelta) % 1;
 
+    // Checkpoint & Lap Advancement
+    if (this.t >= 0.20 && this.t < 0.40) this.checkpoints[0] = true;
+    if (this.t >= 0.45 && this.t < 0.65) this.checkpoints[1] = true;
+    if (this.t >= 0.70 && this.t < 0.90) this.checkpoints[2] = true;
+
+    if (prevT > 0.85 && this.t < 0.15) {
+      if (this.checkpoints[0] && this.checkpoints[1] && this.checkpoints[2]) {
+        this.lap++;
+        this.checkpoints = [false, false, false];
+      }
+    }
+
+    this.cumulativeProgress = (this.lap - 1) + this.t;
     this.updateTransform(dt);
   }
 
@@ -75,11 +101,13 @@ export class RivalVehicle {
     // Determine drift state on sharp curves
     this.isDrifting = Math.abs(curvature) > 0.08 && this.speed > 22.0;
 
-    // Desired position with slight lane wandering
+    // Desired position with smooth lane offset change (no sudden pops when drift starts/stops)
     const laneWander = Math.sin(this.t * Math.PI * 8) * 0.8;
-    const currentOffset = this.laneOffset + (this.isDrifting ? Math.sign(curvature) * -1.2 : laneWander);
+    const desiredOffset = this.laneOffset + (this.isDrifting ? Math.sign(curvature) * -1.2 : laneWander);
+    const offsetLerp = dt > 0 ? (1 - Math.pow(1 - 0.08, dt * 60)) : 1.0;
+    this.actualLaneOffset += (desiredOffset - this.actualLaneOffset) * offsetLerp;
 
-    this.position.copy(pt).addScaledVector(binormal, currentOffset);
+    this.position.copy(pt).addScaledVector(binormal, this.actualLaneOffset);
     this.position.y = pt.y;
 
     // Heading aligned with tangent plus drift yaw angle
@@ -138,6 +166,10 @@ export class RivalVehicle {
 
   reset(t = 0.045) {
     this.t = t;
+    this.lap = 1;
+    this.cumulativeProgress = t;
+    this.checkpoints = [false, false, false];
+    this.actualLaneOffset = this.laneOffset;
     this.speed = 28.0;
     this.updateTransform(0);
   }

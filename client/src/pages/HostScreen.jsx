@@ -158,13 +158,13 @@ export default function HostScreen() {
 
   const handleQuickPlay = () => {
     const connectedCount = players.filter((p) => p.connected).length;
-    // Find first playable game
-    const playable = GAMES.find((g) => connectedCount >= g.minPlayers);
+    // Find first playable game (excluding test playground)
+    const playable = GAMES.find((g) => connectedCount >= g.minPlayers && g.id !== 'playground');
     if (playable) {
       handleLaunchGame(playable.id);
     } else {
-      // Default to playground or open test controller
-      handleLaunchGame('playground');
+      // Default to Nitro Mayhem 3D Canyon Drift racer
+      handleLaunchGame('nitro');
     }
   };
 

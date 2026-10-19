@@ -1,8 +1,11 @@
 import { io } from 'socket.io-client';
 
-// In production / with Vite proxy: connects directly to current origin!
-// Can be overridden with VITE_SOCKET_URL if frontend and backend are hosted on different domains.
-const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
+const socketUrl =
+  import.meta.env.VITE_SOCKET_URL ||
+  (typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    ? `http://${window.location.hostname}:3001`
+    : undefined);
 
 export const socket = io(socketUrl, {
   autoConnect: true,

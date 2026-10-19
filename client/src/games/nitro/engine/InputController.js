@@ -12,15 +12,20 @@ export class InputController {
       left: false,
       right: false,
       nitro: false,
+      drift: false,
     };
 
-    // Mobile controller analog input state
+    // Per-player mobile controller input state (Map of playerId/index -> state)
+    this.playerMobiles = new Map();
     this.mobile = {
       throttle: 0,
       brake: 0,
       steer: 0,
       nitro: false,
+      drift: false,
+      lastTime: 0,
     };
+    this.playerMobiles.set('default', this.mobile);
 
     this.handleKeyDown = this.handleKeyDown.bind(this);
     this.handleKeyUp = this.handleKeyUp.bind(this);
@@ -30,140 +35,151 @@ export class InputController {
   }
 
   handleKeyDown(e) {
-    // Avoid interfering if user is in an input field
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
-    switch (e.code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        this.keys.up = true;
-        break;
-      case 'KeyS':
-      case 'ArrowDown':
-        this.keys.down = true;
-        break;
-      case 'KeyA':
-      case 'ArrowLeft':
-        this.keys.left = true;
-        break;
-      case 'KeyD':
-      case 'ArrowRight':
-        this.keys.right = true;
-        break;
-      case 'Space':
-      case 'ShiftLeft':
-      case 'ShiftRight':
-        this.keys.nitro = true;
-        break;
-      case 'KeyP':
-      case 'Escape':
-        if (typeof this.onPauseToggle === 'function') {
-          this.onPauseToggle();
-        }
-        break;
-      default:
-        break;
+    if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (typeof this.onPauseToggle === 'function') {
+        this.onPauseToggle();
+      }
     }
   }
 
   handleKeyUp(e) {
-    switch (e.code) {
-      case 'KeyW':
-      case 'ArrowUp':
-        this.keys.up = false;
-        break;
-      case 'KeyS':
-      case 'ArrowDown':
-        this.keys.down = false;
-        break;
-      case 'KeyA':
-      case 'ArrowLeft':
-        this.keys.left = false;
-        break;
-      case 'KeyD':
-      case 'ArrowRight':
-        this.keys.right = false;
-        break;
-      case 'Space':
-      case 'ShiftLeft':
-      case 'ShiftRight':
-        this.keys.nitro = false;
-        break;
-      default:
-        break;
+    // Pure controller driven - keyboard driving keys removed
+  }
+
+  getOrCreateMobile(playerKey) {
+    const key = playerKey || 'default';
+    if (!this.playerMobiles.has(key)) {
+      this.playerMobiles.set(key, {
+        throttle: 0,
+        brake: 0,
+        steer: 0,
+        nitro: false,
+        drift: false,
+        lastTime: 0,
+      });
+    }
+    return this.playerMobiles.get(key);
+  }
+
+  /**
+   * Reset latched mobile inputs (called on disconnect, blur, or inactivity failsafe)
+   */
+  resetMobileInputs(playerKey = null) {
+    if (playerKey) {
+      const m = this.playerMobiles.get(playerKey);
+      if (m) {
+        m.throttle = 0;
+        m.brake = 0;
+        m.steer = 0;
+        m.nitro = false;
+        m.drift = false;
+      }
+    } else {
+      for (const m of this.playerMobiles.values()) {
+        m.throttle = 0;
+        m.brake = 0;
+        m.steer = 0;
+        m.nitro = false;
+        m.drift = false;
+      }
     }
   }
 
   /**
-   * Handle mobile controller inputs from PlayPal socket
+   * Handle mobile controller inputs from PlayPal socket, routed per player
    */
   handleSocketInput(event) {
     if (!event) return;
 
-    if (event.type === 'JOYSTICK') {
-      const x = Number(event.x) || 0;
-      const y = Number(event.y) || 0;
+    const applyState = (target) => {
+      if (!target) return;
+      target.lastTime = Date.now();
+      if (event.type === 'JOYSTICK' || event.type === 'STEER' || event.type === 'TILT_STEER') {
+        const x = Number(event.x) || 0;
+        // Sets steer (-1.0 to 1.0)
+        target.steer = Math.max(-1, Math.min(1, x));
+      } else if (event.type === 'BTN_DOWN') {
+        if (event.btn === 'A' || event.btn === 'ACCEL' || event.btn === 'DRIVE') {
+          target.throttle = 1.0;
+        } else if (event.btn === 'B' || event.btn === 'NITRO') {
+          target.nitro = true;
+          target.throttle = 1.0; // Auto-gas when nitro is activated!
+        } else if (event.btn === 'BRAKE' || event.btn === 'REVERSE') {
+          target.brake = 1.0;
+        } else if (event.btn === 'DRIFT' || event.btn === 'HANDBRAKE') {
+          target.drift = true;
+        }
+      } else if (event.type === 'BTN_UP') {
+        if (event.btn === 'A' || event.btn === 'ACCEL' || event.btn === 'DRIVE') {
+          target.throttle = 0.0;
+        } else if (event.btn === 'B' || event.btn === 'NITRO') {
+          target.nitro = false;
+        } else if (event.btn === 'BRAKE' || event.btn === 'REVERSE') {
+          target.brake = 0.0;
+        } else if (event.btn === 'DRIFT' || event.btn === 'HANDBRAKE') {
+          target.drift = false;
+        }
+      }
+    };
 
-      // X controls steering (-1.0 to 1.0)
-      this.mobile.steer = Math.max(-1, Math.min(1, x));
+    // 1. Route by playerId (session UUID)
+    if (event.playerId) {
+      applyState(this.getOrCreateMobile(event.playerId));
+    }
 
-      // Y controls throttle/brake (in virtual joysticks, negative Y is often up/forward)
-      if (y < -0.08) {
-        this.mobile.throttle = Math.min(1, Math.abs(y));
-        this.mobile.brake = 0;
-      } else if (y > 0.08) {
-        this.mobile.brake = Math.min(1, y);
-        this.mobile.throttle = 0;
-      } else {
-        this.mobile.throttle = 0;
-        this.mobile.brake = 0;
-      }
-    } else if (event.type === 'BTN_DOWN') {
-      if (event.btn === 'A' || event.btn === 'ACCEL') {
-        this.mobile.throttle = 1.0;
-      } else if (event.btn === 'B' || event.btn === 'NITRO') {
-        this.mobile.nitro = true;
-      } else if (event.btn === 'BRAKE') {
-        this.mobile.brake = 1.0;
-      }
-    } else if (event.type === 'BTN_UP') {
-      if (event.btn === 'A' || event.btn === 'ACCEL') {
-        this.mobile.throttle = 0.0;
-      } else if (event.btn === 'B' || event.btn === 'NITRO') {
-        this.mobile.nitro = false;
-      } else if (event.btn === 'BRAKE') {
-        this.mobile.brake = 0.0;
-      }
+    // 2. Route by playerIndex (1-indexed: 1 -> p_1, 2 -> p_2)
+    if (event.playerIndex !== undefined && event.playerIndex !== null) {
+      applyState(this.getOrCreateMobile('p_' + event.playerIndex));
+    }
+
+    // 3. Fallback for single-player solo test drive ONLY if event is untagged or from P1
+    if (!event.playerIndex || event.playerIndex === 1) {
+      applyState(this.mobile);
+      applyState(this.getOrCreateMobile('default'));
     }
   }
 
   /**
-   * Returns current combined normalized input values
+   * Returns current normalized input values for a specific player (100% controller driven)
    */
-  getInput() {
-    let throttle = 0;
-    let brake = 0;
-    let steer = 0;
-    let nitro = false;
+  getInput(playerKey = null, playerIndex = null, allowSoloFallback = false) {
+    let m = null;
+    if (playerKey && this.playerMobiles.has(playerKey)) {
+      m = this.playerMobiles.get(playerKey);
+    }
+    if ((!m || (m.throttle === 0 && m.brake === 0 && m.steer === 0 && !m.nitro && !m.drift)) && playerIndex !== null && playerIndex !== undefined) {
+      const pIdxKey = 'p_' + playerIndex;
+      if (this.playerMobiles.has(pIdxKey)) {
+        m = this.playerMobiles.get(pIdxKey);
+      }
+    }
+    if ((!m || (m.throttle === 0 && m.brake === 0 && m.steer === 0 && !m.nitro && !m.drift)) && allowSoloFallback) {
+      m = this.playerMobiles.get('default') || this.mobile;
+    }
+    if (!m) {
+      m = this.getOrCreateMobile(playerKey || 'default');
+    }
 
-    // Keyboard inputs
-    if (this.keys.up) throttle = 1.0;
-    if (this.keys.down) brake = 1.0;
-    if (this.keys.left) steer -= 1.0;
-    if (this.keys.right) steer += 1.0;
-    if (this.keys.nitro) nitro = true;
-
-    // Merge mobile inputs (max of keyboard and mobile)
-    throttle = Math.max(throttle, this.mobile.throttle);
-    brake = Math.max(brake, this.mobile.brake);
-    if (Math.abs(this.mobile.steer) > 0.05) steer = this.mobile.steer;
-    if (this.mobile.nitro) nitro = true;
+    // Host failsafe: If no phone input for > 2.5 seconds while any state is latched, reset it
+    const hasLatchedMobile = m.throttle > 0 || m.brake > 0 || m.nitro || m.drift;
+    if (hasLatchedMobile && m.lastTime > 0 && Date.now() - m.lastTime > 2500) {
+      this.resetMobileInputs(playerKey);
+      if (playerIndex !== null && playerIndex !== undefined) {
+        this.resetMobileInputs('p_' + playerIndex);
+      }
+      if (allowSoloFallback) {
+        this.resetMobileInputs('default');
+      }
+    }
 
     return {
-      throttle: Math.max(0, Math.min(1, throttle)),
-      brake: Math.max(0, Math.min(1, brake)),
-      steer: Math.max(-1, Math.min(1, steer)),
-      nitro,
+      throttle: Math.max(0, Math.min(1, m.throttle)),
+      brake: Math.max(0, Math.min(1, m.brake)),
+      steer: Math.max(-1, Math.min(1, m.steer)),
+      nitro: Boolean(m.nitro),
+      drift: Boolean(m.drift),
     };
   }
 

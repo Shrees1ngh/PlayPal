@@ -26,6 +26,39 @@ export default function ControllerScreen() {
   const playerRef = useRef(null);
   playerRef.current = player;
 
+  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+
+  const handleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        if (document.documentElement.requestFullscreen) {
+          await document.documentElement.requestFullscreen();
+        } else if (document.documentElement.webkitRequestFullscreen) {
+          await document.documentElement.webkitRequestFullscreen();
+        }
+        if (screen.orientation && typeof screen.orientation.lock === 'function') {
+          await screen.orientation.lock('landscape').catch(() => {});
+        }
+      } else {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          await document.webkitExitFullscreen();
+        }
+      }
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+    };
+  }, []);
+
   useEffect(() => {
     // Auto-fill room code & player name from URL query params
     const params = new URLSearchParams(window.location.search);
@@ -34,7 +67,8 @@ export default function ControllerScreen() {
     if (initialCode) {
       setRoomCode(initialCode);
       const initialKey = getTabStorageKey(initialCode);
-      sessionTokenRef.current = sessionStorage.getItem(initialKey) || localStorage.getItem(initialKey) || '';
+      const isPlayerOverride = Boolean(params.get('player'));
+      sessionTokenRef.current = sessionStorage.getItem(initialKey) || (isPlayerOverride ? localStorage.getItem(initialKey) : '') || '';
     }
     const playerParam = params.get('player');
     if (playerParam && !playerName) {
@@ -64,7 +98,8 @@ export default function ControllerScreen() {
     const handleSocketReconnect = () => {
       const currentCode = (roomCode || new URLSearchParams(window.location.search).get('room') || '').trim().toUpperCase();
       const storageKey = getTabStorageKey(currentCode);
-      const savedToken = sessionStorage.getItem(storageKey) || localStorage.getItem(storageKey) || sessionTokenRef.current;
+      const isPlayerOverride = Boolean(new URLSearchParams(window.location.search).get('player'));
+      const savedToken = sessionStorage.getItem(storageKey) || (isPlayerOverride ? localStorage.getItem(storageKey) : '') || sessionTokenRef.current;
 
       if (savedToken && currentCode) {
         socket.emit('room:join', {
@@ -77,7 +112,7 @@ export default function ControllerScreen() {
             if (res.sessionToken) {
               sessionTokenRef.current = res.sessionToken;
               sessionStorage.setItem(storageKey, res.sessionToken);
-              localStorage.setItem(storageKey, res.sessionToken);
+              if (isPlayerOverride) localStorage.setItem(storageKey, res.sessionToken);
             }
             if (res.activeGame) setActiveGame(res.activeGame);
           }
@@ -134,7 +169,8 @@ export default function ControllerScreen() {
     }
 
     const storageKey = getTabStorageKey(cleanCode);
-    const existingToken = sessionStorage.getItem(storageKey) || localStorage.getItem(storageKey) || sessionTokenRef.current;
+    const isPlayerOverride = Boolean(new URLSearchParams(window.location.search).get('player'));
+    const existingToken = sessionStorage.getItem(storageKey) || (isPlayerOverride ? localStorage.getItem(storageKey) : '') || sessionTokenRef.current;
 
     socket.emit('room:join', {
       roomCode: cleanCode,
@@ -156,14 +192,6 @@ export default function ControllerScreen() {
         setErrorMsg(res.error || 'Failed to join room.');
       }
     });
-  };
-
-  const handleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
   };
 
   // 1. Not joined yet: Room Join Form
@@ -280,13 +308,16 @@ export default function ControllerScreen() {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: '16px',
+        padding: activeGame === 'nitro' ? 0 : '16px',
         backgroundColor: '#07090e',
         position: 'relative',
+        height: '100dvh',
+        overflow: 'hidden',
       }}
     >
       {/* Top Header Bar */}
-      <header
+      {activeGame !== 'nitro' && (
+        <header
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -338,11 +369,13 @@ export default function ControllerScreen() {
               color: '#fff',
               cursor: 'pointer',
             }}
+            title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
           >
-            <Maximize2 size={16} />
+            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
         </div>
       </header>
+      )}
 
       {/* Controller Middle Area (Pluggable from Game Registry) */}
       {activeGame === 'lobby' && (
@@ -377,9 +410,11 @@ export default function ControllerScreen() {
       })()}
 
       {/* Footer Info */}
-      <footer style={{ textAlign: 'center', fontSize: '0.7rem', color: 'var(--text-muted)', paddingBottom: 6 }}>
-        PlayPal Controller • Keep this tab active
-      </footer>
+      {activeGame !== 'nitro' && (
+        <footer style={{ textAlign: 'center', fontSize: '0.7rem', color: 'var(--text-muted)', paddingBottom: 6 }}>
+          PlayPal Controller • Keep this tab active
+        </footer>
+      )}
     </div>
   );
 }

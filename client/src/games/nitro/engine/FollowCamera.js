@@ -28,7 +28,7 @@ export class FollowCamera {
   }
 
   update(vehicle, dt) {
-    if (!vehicle) return;
+    if (!vehicle || !this.camera) return;
 
     const carPos = vehicle.position;
     const heading = vehicle.heading;
@@ -90,15 +90,18 @@ export class FollowCamera {
     );
     this.currentRoll += (targetRoll - this.currentRoll) * Math.min(1.0, 8.5 * dt);
 
-    // Apply clean screen-space camera roll via up vector
+    // Apply camera transform and true view-axis camera roll
     this.camera.position.copy(this.currentPosition);
-    this.camera.up.set(-Math.sin(this.currentRoll), Math.cos(this.currentRoll), 0);
+    this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this.currentTarget);
+    this.camera.rotateZ(this.currentRoll);
   }
 
   reset() {
     this.initialized = false;
     this.currentRoll = 0;
-    this.camera.up.set(0, 1, 0);
+    if (this.camera && this.camera.up) {
+      this.camera.up.set(0, 1, 0);
+    }
   }
 }

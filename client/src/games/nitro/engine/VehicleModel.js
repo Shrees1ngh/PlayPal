@@ -99,6 +99,7 @@ export function createVehicleModel({
   stripeColor1 = '#f5f5f7',
   stripeColor2 = '#ff6b2b',
   isOpponent = false,
+  onLoaded = null,
 } = {}) {
   const root = new THREE.Group();
   root.name = isOpponent ? 'OpponentVehicleRoot' : 'PlayerVehicleRoot';
@@ -283,9 +284,16 @@ export function createVehicleModel({
 
       // Add remaining vehicle body to root
       root.add(carScene);
+
+      if (typeof onLoaded === 'function') {
+        onLoaded();
+      }
     },
     (err) => {
       console.warn('[VehicleModel] Error loading car GLB:', err);
+      if (typeof onLoaded === 'function') {
+        onLoaded();
+      }
     }
   );
 

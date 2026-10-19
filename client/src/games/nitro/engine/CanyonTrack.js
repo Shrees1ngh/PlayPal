@@ -15,7 +15,78 @@ export class CanyonTrack {
     this.roadWidth = 14.0; // 14m wide asphalt highway
     this.trackLength = 0;
 
+    // Performance & Vector Reuse (Phase 4)
+    this._tempPos = new THREE.Vector3();
+    this._toCar = new THREE.Vector3();
+    this._binormal = new THREE.Vector3();
+    this._up = new THREE.Vector3(0, 1, 0);
+    this._cachedT = 0;
+    this._hasCachedT = false;
+    this._lastQueryPos = new THREE.Vector3(-999999, -999999, -999999);
+    this._telemetryResult = {
+      t: 0,
+      trackPoint: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      binormal: new THREE.Vector3(),
+      lateralDist: 0,
+      isOffRoad: false,
+      isWallCollision: false,
+    };
+    this._collisionResult = {
+      collided: false,
+      clampedX: 0,
+      clampedZ: 0,
+      normalX: 0,
+      normalZ: 0,
+      tangentHeading: 0,
+      lateralDist: 0,
+      maxAllowedDist: 0,
+    };
+
     this.init();
+  }
+
+  resetTelemetryCache(initialT = 0) {
+    this._cachedT = initialT;
+    this._hasCachedT = true;
+    this._lastQueryPos.set(-999999, -999999, -999999);
+  }
+
+  getMinimapPoints() {
+    if (!this._minimapPoints && this.curve) {
+      const raw = this.curve.getPoints(90);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      raw.forEach((p) => {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      });
+      const rangeX = maxX - minX || 1;
+      const rangeZ = maxZ - minZ || 1;
+      const pad = 12;
+      const w = 160 - pad * 2;
+      const h = 160 - pad * 2;
+      this._minimapPoints = raw.map((p) => ({
+        x: Number((pad + ((p.x - minX) / rangeX) * w).toFixed(1)),
+        y: Number((pad + ((maxZ - p.z) / rangeZ) * h).toFixed(1)),
+      }));
+      this._minimapBounds = { minX, maxX, minZ, maxZ, rangeX, rangeZ, pad, w, h };
+    }
+    return this._minimapPoints || [];
+  }
+
+  getMinimapCoord(pos) {
+    if (!pos) return { x: 80, y: 80 };
+    if (!this._minimapBounds) this.getMinimapPoints();
+    if (!this._minimapBounds) return { x: 80, y: 80 };
+    const { minX, maxZ, rangeX, rangeZ, pad, w, h } = this._minimapBounds;
+    const x = pad + ((pos.x - minX) / rangeX) * w;
+    const y = pad + ((maxZ - pos.z) / rangeZ) * h;
+    return {
+      x: Number(Math.max(pad, Math.min(160 - pad, x)).toFixed(1)),
+      y: Number(Math.max(pad, Math.min(160 - pad, y)).toFixed(1)),
+    };
   }
 
   trackDisposable(obj) {
@@ -186,28 +257,32 @@ export class CanyonTrack {
 
   createTrackSpline() {
     const points = [
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(25, 1, 90),
-      new THREE.Vector3(95, 3, 180),
-      new THREE.Vector3(190, 5, 230),
-      new THREE.Vector3(300, 4, 210),
-      new THREE.Vector3(390, 2, 130),
-      new THREE.Vector3(430, 0, 20),
-      new THREE.Vector3(380, -2, -100),
-      new THREE.Vector3(260, -3, -190),
-      new THREE.Vector3(120, -1, -220),
-      new THREE.Vector3(0, 1, -210),
-      new THREE.Vector3(-110, 4, -180),
-      new THREE.Vector3(-220, 6, -110),
-      new THREE.Vector3(-280, 5, 0),
-      new THREE.Vector3(-270, 3, 120),
-      new THREE.Vector3(-190, 1, 200),
-      new THREE.Vector3(-90, 0, 150),
-      new THREE.Vector3(-30, 0, 60),
+      new THREE.Vector3(0, 0, 0),         // Start line (center straight, heading forward +Z)
+      new THREE.Vector3(0, 0, 100),       // Front straight high speed
+      new THREE.Vector3(30, 2, 180),      // Turn 1: Fast sweeping right
+      new THREE.Vector3(110, 4, 230),     // Turn 2: Alpine hillclimb
+      new THREE.Vector3(220, 5, 230),     // Turn 3: High canyon crest
+      new THREE.Vector3(310, 4, 180),     // Turn 4: Scenic ridge
+      new THREE.Vector3(380, 2, 100),     // Turn 5: Fast sweeping descent
+      new THREE.Vector3(410, 0, 0),       // Turn 6: Eastern bend
+      new THREE.Vector3(370, -2, -100),   // Turn 7: Downhill canyon straight
+      new THREE.Vector3(270, -3, -190),   // Turn 8: Lower valley sweep
+      new THREE.Vector3(140, -1, -220),   // Turn 9: South valley
+      new THREE.Vector3(0, 1, -200),      // Turn 10: South pass
+      new THREE.Vector3(-120, 3, -160),   // Turn 11: West mountain climb
+      new THREE.Vector3(-210, 5, -80),    // Turn 12: High cliffside sweep
+      new THREE.Vector3(-240, 4, 20),     // Turn 13: Western ridge
+      new THREE.Vector3(-210, 3, 110),    // Turn 14: North mountain descent
+      new THREE.Vector3(-140, 2, 140),    // Turn 15: Upper infield turn
+      new THREE.Vector3(-90, 1, 90),      // Turn 16: Infield sweep
+      new THREE.Vector3(-70, 0, 0),       // Turn 17: Sweeping south
+      new THREE.Vector3(-70, 0, -80),     // Turn 18: Southbound run
+      new THREE.Vector3(-40, 0, -120),    // Turn 19: Turn onto front stretch
+      new THREE.Vector3(0, 0, -80),       // Turn 20: Aligning straight onto start line
     ];
 
     this.curve = new THREE.CatmullRomCurve3(points, true, 'centripetal', 0.5);
-    this.sampleCount = 380;
+    this.sampleCount = 420;
     this.curvePoints = this.curve.getPoints(this.sampleCount);
     this.trackLength = this.curve.getLength();
   }
@@ -995,14 +1070,10 @@ export class CanyonTrack {
     });
   }
 
-  getTrackTelemetry(position) {
-    if (!this.curve) return null;
-
+  _findGlobalClosestT(position) {
     let closestDistSq = Infinity;
     let closestT = 0;
-    let closestPoint = null;
-
-    const samples = 140;
+    const samples = 100;
     for (let i = 0; i < samples; i++) {
       const t = i / samples;
       const p = this.curve.getPointAt(t);
@@ -1010,10 +1081,8 @@ export class CanyonTrack {
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
         closestT = t;
-        closestPoint = p;
       }
     }
-
     const step = 1 / (samples * 4);
     for (let offset = -step * 2; offset <= step * 2; offset += step * 0.5) {
       const t = (closestT + offset + 1) % 1;
@@ -1022,32 +1091,88 @@ export class CanyonTrack {
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
         closestT = t;
-        closestPoint = p;
       }
     }
+    return closestT;
+  }
 
-    const tangent = this.curve.getTangentAt(closestT).normalize();
-    const up = new THREE.Vector3(0, 1, 0);
-    const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+  getTrackTelemetry(position) {
+    if (!this.curve || !position) return null;
 
-    const toCar = new THREE.Vector3().subVectors(position, closestPoint);
-    const lateralDist = toCar.dot(binormal);
+    // Reuse telemetry if querying exact or nearly identical position (e.g. within 10cm)
+    if (this._hasCachedT && this._lastQueryPos.distanceToSquared(position) < 0.01) {
+      return this._telemetryResult;
+    }
+
+    let closestDistSq = Infinity;
+    let closestT = this._cachedT;
+    let closestPoint = null;
+
+    if (this._hasCachedT) {
+      // Localized window search around cachedT (covers wrap-around safely and prevents track segment snapping)
+      const windowSamples = 28;
+      const halfWindow = 0.05;
+      const step = (halfWindow * 2) / windowSamples;
+      for (let i = -windowSamples / 2; i <= windowSamples / 2; i++) {
+        const t = (this._cachedT + i * step + 1) % 1;
+        const p = this.curve.getPointAt(t);
+        const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+        if (dSq < closestDistSq) {
+          closestDistSq = dSq;
+          closestT = t;
+          closestPoint = p;
+        }
+      }
+
+      // If reasonably close to road (< 25m), refine locally
+      if (closestDistSq < 625) {
+        const refineStep = 0.0006;
+        for (let offset = -step; offset <= step; offset += refineStep) {
+          const t = (closestT + offset + 1) % 1;
+          const p = this.curve.getPointAt(t);
+          const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+          if (dSq < closestDistSq) {
+            closestDistSq = dSq;
+            closestT = t;
+            closestPoint = p;
+          }
+        }
+        this._cachedT = closestT;
+      } else {
+        // Fallback: Global search (only if car was warped or reset)
+        closestT = this._findGlobalClosestT(position);
+        this._cachedT = closestT;
+        closestPoint = this.curve.getPointAt(closestT);
+      }
+    } else {
+      closestT = this._findGlobalClosestT(position);
+      this._cachedT = closestT;
+      this._hasCachedT = true;
+      closestPoint = this.curve.getPointAt(closestT);
+    }
+
+    // Reuse tangent vector
+    this.curve.getTangentAt(closestT, this._telemetryResult.tangent).normalize();
+    this._binormal.crossVectors(this._telemetryResult.tangent, this._up).normalize();
+    this._telemetryResult.binormal.copy(this._binormal);
+    this._telemetryResult.trackPoint.copy(closestPoint);
+    this._telemetryResult.t = closestT;
+
+    this._toCar.subVectors(position, closestPoint);
+    const lateralDist = this._toCar.dot(this._binormal);
     const halfW = this.roadWidth / 2;
 
-    return {
-      t: closestT,
-      trackPoint: closestPoint,
-      tangent,
-      binormal,
-      lateralDist,
-      isOffRoad: Math.abs(lateralDist) > halfW,
-      isWallCollision: Math.abs(lateralDist) > halfW + 0.12,
-    };
+    this._telemetryResult.lateralDist = lateralDist;
+    this._telemetryResult.isOffRoad = Math.abs(lateralDist) > halfW;
+    this._telemetryResult.isWallCollision = Math.abs(lateralDist) > halfW + 0.12;
+
+    this._lastQueryPos.copy(position);
+    return this._telemetryResult;
   }
 
   checkCollision(nextX, nextZ, carHeading = 0) {
-    const tempPos = new THREE.Vector3(nextX, 0, nextZ);
-    const info = this.getTrackTelemetry(tempPos);
+    this._tempPos.set(nextX, 0, nextZ);
+    const info = this.getTrackTelemetry(this._tempPos);
     if (!info) return { collided: false };
 
     const halfW = this.roadWidth / 2;
@@ -1055,30 +1180,31 @@ export class CanyonTrack {
     const barrierLimit = halfW + 0.90;
 
     const tangentHeading = Math.atan2(info.tangent.x, info.tangent.z);
-    const headingVal = (typeof carHeading === 'number') ? carHeading : 0;
+    const headingVal = typeof carHeading === 'number' ? carHeading : 0;
     const relAngle = headingVal - tangentHeading;
 
-    // Maximum extent from car center to any corner (chassis half-width 1.10m, half-length 2.15m)
-    const maxExtent = Math.abs(Math.cos(relAngle)) * 1.10 + Math.abs(Math.sin(relAngle)) * 2.15;
+    // Maximum extent from car center to any corner (chassis half-width 1.10m, half-length 2.35m)
+    const maxExtent = Math.abs(Math.cos(relAngle)) * 1.10 + Math.abs(Math.sin(relAngle)) * 2.35;
     const maxCenterDist = Math.max(1.5, barrierLimit - maxExtent);
 
     if (Math.abs(info.lateralDist) > maxCenterDist) {
       const sign = Math.sign(info.lateralDist);
-      const clampedPos = info.trackPoint.clone().addScaledVector(info.binormal, sign * maxCenterDist);
+      const clampedX = info.trackPoint.x + info.binormal.x * (sign * maxCenterDist);
+      const clampedZ = info.trackPoint.z + info.binormal.z * (sign * maxCenterDist);
 
-      return {
-        collided: true,
-        clampedX: clampedPos.x,
-        clampedZ: clampedPos.z,
-        normalX: -info.binormal.x * sign,
-        normalZ: -info.binormal.z * sign,
-        tangentHeading,
-        lateralDist: info.lateralDist,
-        maxAllowedDist: maxCenterDist,
-      };
+      this._collisionResult.collided = true;
+      this._collisionResult.clampedX = clampedX;
+      this._collisionResult.clampedZ = clampedZ;
+      this._collisionResult.normalX = -info.binormal.x * sign;
+      this._collisionResult.normalZ = -info.binormal.z * sign;
+      this._collisionResult.tangentHeading = tangentHeading;
+      this._collisionResult.lateralDist = info.lateralDist;
+      this._collisionResult.maxAllowedDist = maxCenterDist;
+      return this._collisionResult;
     }
 
-    return { collided: false };
+    this._collisionResult.collided = false;
+    return this._collisionResult;
   }
 
 

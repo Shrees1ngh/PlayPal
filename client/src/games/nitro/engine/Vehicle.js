@@ -7,7 +7,7 @@ import { createVehicleModel } from './VehicleModel';
  * tire smoke generation, road skidmark ribbons, and drift score combo metrics.
  */
 export class Vehicle {
-  constructor(scene, color = '#9a6bb2', particleSystem = null, skidmarkSystem = null) {
+  constructor(scene, color = '#9a6bb2', particleSystem = null, skidmarkSystem = null, onLoaded = null) {
     this.scene = scene;
     this.particleSystem = particleSystem;
     this.skidmarkSystem = skidmarkSystem;
@@ -18,6 +18,7 @@ export class Vehicle {
       stripeColor1: '#ffffff',
       stripeColor2: '#ff6622',
       isOpponent: false,
+      onLoaded,
     });
     this.scene.add(this.model.root);
 
@@ -64,40 +65,66 @@ export class Vehicle {
     this.chassisPitch = 0;
     this.radius = 1.35;
     this.currentThrottle = 0;
+    this.isNitroLocked = false;
   }
 
   update(dt, input, track) {
-    // 1. Process Nitro State
-    if (input.nitro && this.nitro > 4.0 && input.throttle > 0.1) {
+    // 1. Process Nitro State (with 25% lockout)
+    if (this.nitro <= 0.05) {
+      this.nitro = 0;
+      this.isNitroLocked = true;
+    } else if (this.isNitroLocked && this.nitro >= 25.0) {
+      this.isNitroLocked = false;
+    }
+
+    const canUseNitro = !this.isNitroLocked && this.nitro > 0;
+    if (input.nitro && canUseNitro) {
       this.isNitroActive = true;
       this.nitro = Math.max(0, this.nitro - this.NITRO_CONSUMPTION_RATE * dt);
+      if (this.nitro === 0) {
+        this.isNitroLocked = true;
+        this.isNitroActive = false;
+      }
     } else {
       this.isNitroActive = false;
       this.nitro = Math.min(100.0, this.nitro + this.NITRO_RECHARGE_RATE * dt);
     }
 
-    // 2. Process Throttle & Braking (Smooth Progressive Launch)
-    this.currentThrottle += (input.throttle - this.currentThrottle) * Math.min(1.0, 5.0 * dt);
+    // Auto-throttle: Pressing nitro applies 100% drive so users don't need 3 fingers!
+    const effectiveThrottle = this.isNitroActive ? 1.0 : (input.throttle || 0);
+
+    // 2. Process Throttle & Braking (Braking works even while throttle is pressed)
+    const throttleLerp = 1 - Math.pow(1 - 0.10, dt * 60);
+    this.currentThrottle += (effectiveThrottle - this.currentThrottle) * throttleLerp;
 
     const maxForward = this.isNitroActive ? this.NITRO_BOOST_SPEED : this.MAX_SPEED;
     const accelRate = this.isNitroActive ? this.NITRO_ACCELERATION : this.ACCELERATION;
 
-    if (input.throttle > 0) {
+    // Smooth nitro overshoot decay: decelerate at 25 m/s² down to maxForward without snapping
+    if (this.speed > maxForward) {
+      this.speed = Math.max(maxForward, this.speed - 25.0 * dt);
+    }
+
+    if (input.brake > 0) {
+      // Responsive braking works regardless of whether throttle is held
+      if (this.speed > 0.5) {
+        this.speed = Math.max(0, this.speed - this.BRAKING * input.brake * dt);
+      } else if (effectiveThrottle === 0) {
+        // Reverse only when virtually stopped and not pressing throttle
+        this.speed = Math.max(this.MAX_REVERSE_SPEED, this.speed - accelRate * 0.65 * input.brake * dt);
+      }
+    }
+
+    if (effectiveThrottle > 0 && input.brake === 0) {
       if (this.speed < 0) {
         this.speed += this.BRAKING * dt;
         if (this.speed > 0) this.speed = 0;
-      } else {
-        // Natural progressive launch from standstill (no sudden twitch or instant teleport)
+      } else if (this.speed < maxForward) {
+        // Natural progressive launch from standstill
         const launchTorque = Math.min(1.0, 0.40 + (this.speed / 12.0) * 0.60);
         this.speed = Math.min(maxForward, this.speed + accelRate * this.currentThrottle * launchTorque * dt);
       }
-    } else if (input.brake > 0) {
-      if (this.speed > 0.5) {
-        this.speed = Math.max(0, this.speed - this.BRAKING * input.brake * dt);
-      } else {
-        this.speed = Math.max(this.MAX_REVERSE_SPEED, this.speed - accelRate * 0.65 * input.brake * dt);
-      }
-    } else {
+    } else if (effectiveThrottle === 0 && input.brake === 0) {
       this.speed *= Math.pow(this.DRAG, dt * 60);
       if (Math.abs(this.speed) < 0.08) this.speed = 0;
     }
@@ -106,18 +133,19 @@ export class Vehicle {
     const speedRatio = Math.min(1.0, Math.abs(this.speed) / this.MAX_SPEED);
     const dynamicSteerLimit = this.MAX_STEER * THREE.MathUtils.lerp(1.0, 0.74, speedRatio);
     const targetSteer = -input.steer * dynamicSteerLimit;
-    const steerSpeed = this.isDrifting ? 6.2 : 4.6;
-    this.steeringAngle += (targetSteer - this.steeringAngle) * Math.min(1.0, steerSpeed * dt * 4.0);
+    const steerLerp = 1 - Math.pow(1 - 0.25, dt * 60);
+    this.steeringAngle += (targetSteer - this.steeringAngle) * steerLerp;
 
     // 4. Drift Mechanics Detection & Handling
-    const isHighSpeed = Math.abs(this.speed) >= 15.0; // ~54 km/h
-    const isHardTurn = Math.abs(this.steeringAngle) > 0.22;
-    const isBrakingOrHandbrake = Boolean(input.nitro || input.brake > 0.1);
+    const isDriftInput = Boolean(input.drift);
+    const isHighSpeed = Math.abs(this.speed) >= 10.0; // ~36 km/h
+    const isHardTurn = Math.abs(this.steeringAngle) > 0.16;
+    const isInitiatingDrift = isDriftInput || (input.brake > 0.1 && isHardTurn);
 
-    // Initiate drift on hard turns with brake/handbrake or aggressive cornering
-    if (isHighSpeed && isHardTurn && isBrakingOrHandbrake) {
+    // Initiate drift on dedicated DRIFT button/space or hard brake turn
+    if (isHighSpeed && isInitiatingDrift && (isHardTurn || Math.abs(input.steer) > 0.2)) {
       this.isDrifting = true;
-    } else if (Math.abs(this.speed) < 12.0 || (Math.abs(this.steeringAngle) < 0.06 && !isBrakingOrHandbrake)) {
+    } else if (Math.abs(this.speed) < 8.0 || (!isDriftInput && Math.abs(this.steeringAngle) < 0.05 && input.brake <= 0.1)) {
       this.isDrifting = false;
     }
 
@@ -125,8 +153,8 @@ export class Vehicle {
     if (Math.abs(this.speed) > 0.2) {
       const speedNorm = Math.min(1.0, Math.abs(this.speed) / 18.0);
       const direction = Math.sign(this.speed);
-      const driftMultiplier = this.isDrifting ? 1.35 : 1.0;
-      const yawDelta = this.steeringAngle * this.TURN_RATE * speedNorm * direction * driftMultiplier * dt;
+      const driftTurnMultiplier = this.isDrifting ? 1.35 : 1.0;
+      const yawDelta = this.steeringAngle * this.TURN_RATE * speedNorm * direction * driftTurnMultiplier * dt;
       this.heading += yawDelta;
     }
 
@@ -139,10 +167,15 @@ export class Vehicle {
     if (this.isDrifting) {
       // Controlled lateral slide builds up in the opposite direction of the steer
       const targetLateral = -this.steeringAngle * this.speed * 0.42;
-      this.lateralVelocity += (targetLateral - this.lateralVelocity) * 0.12;
+      const slideLerp = 1 - Math.pow(1 - 0.12, dt * 60);
+      this.lateralVelocity += (targetLateral - this.lateralVelocity) * slideLerp;
+      // Do not bleed forward speed too quickly during drift if throttle is applied
+      if (input.throttle > 0 && input.brake === 0) {
+        this.speed = Math.max(8.0, this.speed - 3.0 * dt);
+      }
     } else {
       // Rapid lateral grip recovery so the car doesn't slide when driving normally
-      this.lateralVelocity *= 0.72;
+      this.lateralVelocity *= Math.pow(0.72, dt * 60);
       if (Math.abs(this.lateralVelocity) < 0.04) this.lateralVelocity = 0;
     }
 
@@ -157,34 +190,37 @@ export class Vehicle {
     if (track) {
       const collision = track.checkCollision(nextX, nextZ, this.heading);
       if (collision.collided) {
-        // Strictly clamp car position within the guardrail - CANNOT penetrate!
-        nextX = collision.clampedX;
-        nextZ = collision.clampedZ;
+        // Strictly clamp car position within the guardrail with safety margin - CANNOT penetrate!
+        const pushX = (collision.normalX || 0) * 0.08;
+        const pushZ = (collision.normalZ || 0) * 0.08;
+        nextX = collision.clampedX + pushX;
+        nextZ = collision.clampedZ + pushZ;
 
         // Bounce lateral velocity off the guardrail back toward road center
-        this.lateralVelocity = -this.lateralVelocity * 0.35;
+        this.lateralVelocity = -this.lateralVelocity * 0.45;
         this.isDrifting = false;
 
-        // Light realistic friction scrub (car continues cruising instead of coming to a dead stop!)
-        this.speed = Math.max(0, this.speed * 0.985);
+        // Realistic friction scrub (dt-independent)
+        this.speed = Math.max(0, this.speed * Math.pow(0.985, dt * 60));
 
         // Smoothly realign car heading with track curve so it glances cleanly along the guardrail
         const angleDiff = Math.atan2(
           Math.sin(collision.tangentHeading - this.heading),
           Math.cos(collision.tangentHeading - this.heading)
         );
-        this.heading += angleDiff * Math.min(1.0, 9.5 * dt);
+        this.heading += angleDiff * Math.min(1.0, 12.0 * dt);
       }
     }
 
     this.position.x = nextX;
     this.position.z = nextZ;
 
-    // Sync vertical elevation with track curve if available
+    // Sync vertical elevation with track curve if available (dt-independent)
     if (track && track.curve) {
       const tInfo = track.getTrackTelemetry(this.position);
       if (tInfo && tInfo.trackPoint) {
-        this.position.y += (tInfo.trackPoint.y - this.position.y) * 0.2;
+        const yLerp = 1 - Math.pow(1 - 0.20, dt * 60);
+        this.position.y += (tInfo.trackPoint.y - this.position.y) * yLerp;
       }
     }
 
@@ -203,12 +239,13 @@ export class Vehicle {
     this.model.rearLeftWheel.rotation.x += wheelRotDelta;
     this.model.rearRightWheel.rotation.x += wheelRotDelta;
 
-    // Dynamic chassis body roll & pitch
+    // Dynamic chassis body roll & pitch (dt-independent)
     const targetRoll = (-this.steeringAngle - (this.lateralVelocity / 20.0)) * 0.16;
     const targetPitch = (input.throttle - input.brake) * (this.isNitroActive ? 0.07 : 0.035);
 
-    this.chassisRoll += (targetRoll - this.chassisRoll) * 0.18;
-    this.chassisPitch += (targetPitch - this.chassisPitch) * 0.18;
+    const chassisLerp = 1 - Math.pow(1 - 0.18, dt * 60);
+    this.chassisRoll += (targetRoll - this.chassisRoll) * chassisLerp;
+    this.chassisPitch += (targetPitch - this.chassisPitch) * chassisLerp;
 
     this.model.root.rotation.z = this.chassisRoll;
     this.model.root.rotation.x = this.chassisPitch;
@@ -221,7 +258,7 @@ export class Vehicle {
       .applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading)
       .add(this.position);
 
-    if (this.isDrifting && Math.abs(this.speed) > 15.0) {
+    if (this.isDrifting && Math.abs(this.speed) > 10.0) {
       // Drift Score Accumulation
       const driftPoints = Math.round(Math.abs(this.lateralVelocity) * 12 * this.driftMultiplier);
       this.driftScore += driftPoints;
@@ -292,8 +329,8 @@ export class Vehicle {
     };
   }
 
-  reset(x = 0, z = 0, heading = 0) {
-    this.position.set(x, 0, z);
+  reset(x = 0, z = 0, heading = 0, y = 0) {
+    this.position.set(x, y, z);
     this.heading = heading;
     this.speed = 0;
     this.steeringAngle = 0;
@@ -301,6 +338,23 @@ export class Vehicle {
     this.isDrifting = false;
     this.nitro = 100.0;
     this.isNitroActive = false;
+    this.isNitroLocked = false;
+    this.currentThrottle = 0;
+    this.driftScore = 0;
+    this.driftMultiplier = 1.0;
+    this.driftComboTimer = 0;
+    this.chassisRoll = 0;
+    this.chassisPitch = 0;
+    if (this.model && this.model.root) {
+      this.model.root.position.copy(this.position);
+      this.model.root.rotation.set(0, this.heading, 0);
+    }
+  }
+
+  setColor(newColor) {
+    if (this.model && typeof this.model.setColor === 'function') {
+      this.model.setColor(newColor);
+    }
   }
 
   dispose() {

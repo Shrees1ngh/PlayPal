@@ -45,14 +45,23 @@ export default function NitroGame({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Initialize Three.js Engine
+  // Initialize Three.js Engine once on mount (do not recreate on player color or roster change)
   useEffect(() => {
     if (!containerRef.current) return;
+
+    // Safety timeout in case GLB load stalls
+    const timeout = setTimeout(() => {
+      setIsLoading(false);
+    }, 4000);
 
     try {
       const engine = new NitroEngine({
         container: containerRef.current,
         playerColor: playerColor,
+        onLoaded: () => {
+          clearTimeout(timeout);
+          setIsLoading(false);
+        },
         onTelemetryUpdate: (data) => {
           setTelemetry(data);
         },
@@ -64,28 +73,66 @@ export default function NitroGame({
           });
         },
         onError: (errText) => {
+          clearTimeout(timeout);
           setErrorMessage(errText);
           setIsLoading(false);
         },
       });
 
       engineRef.current = engine;
-      setIsLoading(false);
     } catch (err) {
+      clearTimeout(timeout);
       console.error('[NitroGame] Engine startup failed:', err);
       setErrorMessage(err?.message || 'Failed to initialize 3D WebGL engine.');
       setIsLoading(false);
     }
 
     return () => {
+      clearTimeout(timeout);
       if (engineRef.current) {
         engineRef.current.dispose();
         engineRef.current = null;
       }
     };
+  }, []);
+
+  // Dynamically update car color without rebuilding the 3D engine
+  useEffect(() => {
+    if (engineRef.current && playerColor) {
+      engineRef.current.setPlayerColor(playerColor);
+    }
   }, [playerColor]);
 
-  // Listen for mobile controller inputs via PlayPal socket
+  // Phase 5: Synchronize connected players to multi-car grid
+  useEffect(() => {
+    if (engineRef.current && players) {
+      engineRef.current.syncPlayers(players);
+    }
+  }, [players]);
+
+  // Emit NITRO_TELEMETRY ~5 times/sec so each player's phone controller HUD reflects their speed & nitro
+  useEffect(() => {
+    if (!socket || !isOwner) return;
+
+    const interval = setInterval(() => {
+      if (!engineRef.current) return;
+      const activePlayers = Array.isArray(players) && players.length > 0 ? players : (primaryPlayer ? [primaryPlayer] : []);
+      activePlayers.forEach((p) => {
+        if (!p?.id) return;
+        const pTelem = engineRef.current.getPlayerTelemetry(p.id);
+        socket.emit('game:event', {
+          type: 'NITRO_TELEMETRY',
+          speedKmh: pTelem.speedKmh,
+          nitro: pTelem.nitro,
+          targetPlayerId: p.id,
+        });
+      });
+    }, 200);
+
+    return () => clearInterval(interval);
+  }, [socket, isOwner, players, primaryPlayer]);
+
+  // Listen for mobile controller inputs and player disconnects via PlayPal socket
   useEffect(() => {
     if (!socket) return;
 
@@ -95,9 +142,20 @@ export default function NitroGame({
       }
     };
 
+    const handlePlayersUpdated = (data) => {
+      if (data?.event === 'leave' || data?.targetPlayer?.connected === false) {
+        if (engineRef.current?.resetMobileInputs) {
+          engineRef.current.resetMobileInputs(data.targetPlayer?.id);
+        }
+      }
+    };
+
     socket.on('controller:input', handleControllerInput);
+    socket.on('room:players_updated', handlePlayersUpdated);
+
     return () => {
       socket.off('controller:input', handleControllerInput);
+      socket.off('room:players_updated', handlePlayersUpdated);
     };
   }, [socket]);
 
@@ -112,6 +170,12 @@ export default function NitroGame({
   const handleResetVehicle = () => {
     if (engineRef.current) {
       engineRef.current.resetVehicle();
+    }
+  };
+
+  const handleRestartRace = () => {
+    if (engineRef.current) {
+      engineRef.current.restartRace();
     }
   };
 
@@ -234,8 +298,12 @@ export default function NitroGame({
           isPaused={isPaused}
           onTogglePause={handleTogglePause}
           onResetVehicle={handleResetVehicle}
+          onRestartRace={handleRestartRace}
           onExitToLobby={onBackToLobby}
           playerColor={playerColor}
+          onChangeViewMode={(mode) => engineRef.current?.setViewMode(mode)}
+          viewMode={telemetry?.viewMode || 'shared'}
+          players={players}
         />
       )}
     </div>

@@ -533,7 +533,13 @@ io.on('connection', (socket) => {
 
   // Low latency controller input forwarder with strict rate limiting & bounds validation
   socket.on('controller:input', (inputData) => {
-    if (isRateLimited(socket.id, 100)) return; // Drop excessive spam
+    const inputType = inputData?.type;
+    // Apply rate limiting specifically to continuous joystick streams (60/s); discrete button events use separate bucket
+    if (inputType === 'JOYSTICK') {
+      if (isRateLimited(socket.id + ':joy', 60)) return;
+    } else if (isRateLimited(socket.id + ':btn', 100)) {
+      return;
+    }
 
     const meta = socketToMeta.get(socket.id);
     if (!meta || meta.role !== 'player' || !inputData || typeof inputData !== 'object') return;
@@ -559,6 +565,13 @@ io.on('connection', (socket) => {
         type: 'JOYSTICK',
         x: Math.max(-1, Math.min(1, rawX)),
         y: Math.max(-1, Math.min(1, rawY))
+      };
+    } else if (type === 'TILT_STEER' || type === 'STEER') {
+      const rawX = Number(inputData.x);
+      if (isNaN(rawX)) return;
+      validatedPayload = {
+        type,
+        x: Math.max(-1, Math.min(1, rawX))
       };
     } else if (type === 'BTN_DOWN' || type === 'BTN_UP') {
       if (typeof inputData.btn !== 'string') return;
@@ -722,6 +735,14 @@ io.on('connection', (socket) => {
           btn: 'B',
           playerId: player.id,
           playerIndex: player.playerIndex
+        });
+        ['ACCEL', 'BRAKE', 'NITRO', 'DRIFT'].forEach((btn) => {
+          broadcastToDisplays(room, 'controller:input', {
+            type: 'BTN_UP',
+            btn,
+            playerId: player.id,
+            playerIndex: player.playerIndex
+          });
         });
 
         // Broadcast updated roster to all displays
