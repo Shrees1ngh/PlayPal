@@ -17,18 +17,6 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// API Endpoints
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', uptime: process.uptime() });
-});
-
-app.get('/api/config', (req, res) => {
-  res.json({
-    lanIp: getLanIp(),
-    port: PORT,
-    env: process.env.NODE_ENV || 'development'
-  });
-});
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -120,17 +108,26 @@ function broadcastToDisplays(room, event, data) {
   }
 }
 
-// Config endpoint for client
+// Authoritative Consolidated API Endpoints
 app.get('/api/config', (req, res) => {
+  const address = httpServer.address();
+  const currentPort = (address && typeof address === 'object' && address.port) ? address.port : PORT;
   res.json({
     lanIp: getLanIp(),
-    serverPort: PORT,
-    clientPort: 5173
+    port: currentPort,
+    serverPort: currentPort,
+    clientPort: 5173,
+    env: process.env.NODE_ENV || 'development'
   });
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', activeRooms: rooms.size });
+  res.json({
+    status: 'ok',
+    uptime: process.uptime(),
+    activeRooms: rooms.size,
+    timestamp: Date.now()
+  });
 });
 
 // Rate limiting map for room join attempts (brute-force mitigation)
@@ -333,6 +330,29 @@ io.on('connection', (socket) => {
       );
     }
     
+    // Flush any latched inputs across all displays for players in this room
+    if (room.players) {
+      for (const p of room.players.values()) {
+        broadcastToDisplays(room, 'controller:input', {
+          type: 'JOYSTICK',
+          x: 0,
+          y: 0,
+          playerId: p.id,
+          playerIndex: p.playerIndex,
+          serverTimestamp: Date.now()
+        });
+        ['A', 'B', 'ACCEL', 'BRAKE', 'NITRO', 'DRIFT'].forEach((btn) => {
+          broadcastToDisplays(room, 'controller:input', {
+            type: 'BTN_UP',
+            btn,
+            playerId: p.id,
+            playerIndex: p.playerIndex,
+            serverTimestamp: Date.now()
+          });
+        });
+      }
+    }
+
     // Broadcast to all controllers and displays in room
     io.to(roomCode).emit('game:changed', { gameId });
     if (typeof callback === 'function') callback({ success: true, activeGame: gameId });

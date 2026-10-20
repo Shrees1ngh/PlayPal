@@ -287,4 +287,57 @@ describe('Multi-Display Room Architecture & Live Socket Integration Tests', () =
 
     engine.destroy();
   });
+
+  test('Consolidated API endpoints: /api/config and /api/health return full expected contracts', async () => {
+    const configRes = await fetch(`${serverUrl}/api/config`);
+    assert.equal(configRes.status, 200);
+    const configData = await configRes.json();
+    assert.ok(configData.lanIp, 'configData must include lanIp');
+    assert.equal(configData.serverPort, serverPort);
+    assert.equal(configData.port, serverPort);
+    assert.equal(configData.clientPort, 5173);
+    assert.ok(configData.env, 'configData must include env');
+
+    const healthRes = await fetch(`${serverUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthData = await healthRes.json();
+    assert.equal(healthData.status, 'ok');
+    assert.equal(typeof healthData.uptime, 'number');
+    assert.equal(typeof healthData.activeRooms, 'number');
+    assert.ok(healthData.timestamp > 0);
+  });
+
+  test('Switching game mode flushes latched inputs for room players to displays', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    const player = createClient();
+    await waitConnect(player);
+    await new Promise((r) => player.emit('room:join', { roomCode, name: 'Alice' }, r));
+
+    // Player sends held inputs (joystick + acceleration)
+    player.emit('controller:input', { type: 'JOYSTICK', x: 0.8, y: -0.5 });
+    player.emit('controller:input', { type: 'BTN_DOWN', btn: 'ACCEL' });
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Collect flushed events when game is switched
+    const flushedInputs = [];
+    host.on('controller:input', (ev) => {
+      flushedInputs.push(ev);
+    });
+
+    const setGameRes = await new Promise((r) => host.emit('room:set_game', { gameId: 'tank' }, r));
+    assert.equal(setGameRes.success, true);
+    await new Promise((r) => setTimeout(r, 150));
+
+    // Verify host received zero joystick and BTN_UP reset for ACCEL
+    const zeroJoy = flushedInputs.find((ev) => ev.type === 'JOYSTICK' && ev.x === 0 && ev.y === 0);
+    assert.ok(zeroJoy, 'Host display must receive zeroed joystick input on game switch');
+
+    const btnUpAccel = flushedInputs.find((ev) => ev.type === 'BTN_UP' && ev.btn === 'ACCEL');
+    assert.ok(btnUpAccel, 'Host display must receive BTN_UP on game switch for held buttons');
+  });
 });
+

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createVehicleModel } from './VehicleModel';
+import { createTrackTelemetryCache } from './CanyonTrack';
 
 /**
  * Arcade Canyon Drift Vehicle Simulator
@@ -66,6 +67,9 @@ export class Vehicle {
     this.radius = 1.35;
     this.currentThrottle = 0;
     this.isNitroLocked = false;
+
+    // Independent per-vehicle track telemetry and collision cache
+    this.trackCache = createTrackTelemetryCache();
   }
 
   update(dt, input, track) {
@@ -188,7 +192,7 @@ export class Vehicle {
 
     // 6. Track / Canyon Guardrail Collision & Solid Clamping
     if (track) {
-      const collision = track.checkCollision(nextX, nextZ, this.heading);
+      const collision = track.checkCollision(nextX, nextZ, this.heading, this.trackCache);
       if (collision.collided) {
         // Strictly clamp car position within the guardrail with safety margin - CANNOT penetrate!
         const pushX = (collision.normalX || 0) * 0.08;
@@ -217,7 +221,7 @@ export class Vehicle {
 
     // Sync vertical elevation with track curve if available (dt-independent)
     if (track && track.curve) {
-      const tInfo = track.getTrackTelemetry(this.position);
+      const tInfo = track.getTrackTelemetry(this.position, this.trackCache);
       if (tInfo && tInfo.trackPoint) {
         const yLerp = 1 - Math.pow(1 - 0.20, dt * 60);
         this.position.y += (tInfo.trackPoint.y - this.position.y) * yLerp;
@@ -345,6 +349,10 @@ export class Vehicle {
     this.driftComboTimer = 0;
     this.chassisRoll = 0;
     this.chassisPitch = 0;
+    if (this.trackCache) {
+      this.trackCache.hasCachedT = false;
+      this.trackCache.lastQueryPos.set(-999999, -999999, -999999);
+    }
     if (this.model && this.model.root) {
       this.model.root.position.copy(this.position);
       this.model.root.rotation.set(0, this.heading, 0);

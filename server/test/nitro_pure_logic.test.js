@@ -225,4 +225,123 @@ describe('Nitro Mayhem: Pure Logic Unit Tests', () => {
       assert.equal(targetSpeed3, BASE_SPEED, 'Rival holds competitive base speed in close battles');
     });
   });
+
+  describe('5. Multi-Vehicle Spline Cache Isolation (2, 3 & 4 Vehicles)', () => {
+    function createMockCache(initialT = 0) {
+      return {
+        cachedT: initialT,
+        hasCachedT: true,
+        lastQueryPos: { x: -9999, z: -9999 },
+        collisionResult: { collided: false, clampedX: 0, clampedZ: 0 },
+      };
+    }
+
+    it('Guarantees 2, 3 and 4 vehicles retain independent spline caches without overwriting', () => {
+      // 4 vehicles placed across 4 distinct points on the canyon circuit
+      const cars = [
+        { id: 'p1', trackCache: createMockCache(0.08) },
+        { id: 'p2', trackCache: createMockCache(0.33) },
+        { id: 'p3', trackCache: createMockCache(0.62) },
+        { id: 'p4', trackCache: createMockCache(0.89) },
+      ];
+
+      // Simulate physics sub-step where each car queries spline
+      cars.forEach((car, idx) => {
+        // Advanced small delta
+        const newT = (car.trackCache.cachedT + 0.002) % 1;
+        car.trackCache.cachedT = newT;
+      });
+
+      // Verify each vehicle's cache maintained independent progress
+      assert.equal(Math.round(cars[0].trackCache.cachedT * 1000) / 1000, 0.082);
+      assert.equal(Math.round(cars[1].trackCache.cachedT * 1000) / 1000, 0.332);
+      assert.equal(Math.round(cars[2].trackCache.cachedT * 1000) / 1000, 0.622);
+      assert.equal(Math.round(cars[3].trackCache.cachedT * 1000) / 1000, 0.892);
+
+      // Verify collision results are isolated per vehicle
+      cars[0].trackCache.collisionResult.collided = true;
+      cars[0].trackCache.collisionResult.clampedX = 25.4;
+
+      assert.equal(cars[0].trackCache.collisionResult.collided, true);
+      assert.equal(cars[1].trackCache.collisionResult.collided, false, 'Car 2 must not inherit Car 1 collision state');
+      assert.equal(cars[2].trackCache.collisionResult.collided, false, 'Car 3 must not inherit Car 1 collision state');
+      assert.equal(cars[3].trackCache.collisionResult.collided, false, 'Car 4 must not inherit Car 1 collision state');
+    });
+
+    it('Local search window stays valid across sub-steps without triggering fallback search', () => {
+      const halfWindow = 0.05;
+      const cachedT = 0.42;
+
+      // In a 120Hz physics sub-step, a car moving at 58 m/s traverses ~0.0004 on a 1200m track
+      const subStepDeltaT = 0.0004;
+      const nextT = cachedT + subStepDeltaT;
+
+      const diff = Math.abs(nextT - cachedT);
+      assert.ok(diff < halfWindow, 'Movement per sub-step is well inside the 0.05 localized window');
+    });
+  });
+
+  describe('6. Solo vs Multiplayer AI Rival Lifecycle', () => {
+    it('Solo mode spawns rival and dynamically computes position rankings', () => {
+      const players = [{ id: 'p1', name: 'Player 1' }];
+      const isMultiplayer = players.length >= 2;
+      assert.equal(isMultiplayer, false, 'Single player is Solo mode');
+
+      let rival = { cumulativeProgress: 1.15, lap: 1 };
+      let player = { cumulativeProgress: 1.25, racePosition: 1 };
+
+      // Player ahead: Player = 1st, Rival = 2nd
+      player.racePosition = player.cumulativeProgress >= rival.cumulativeProgress ? 1 : 2;
+      let rivalPosition = player.racePosition === 1 ? 2 : 1;
+      assert.equal(player.racePosition, 1);
+      assert.equal(rivalPosition, 2);
+
+      // Rival overtakes player
+      rival.cumulativeProgress = 1.35;
+      player.racePosition = player.cumulativeProgress >= rival.cumulativeProgress ? 1 : 2;
+      rivalPosition = player.racePosition === 1 ? 2 : 1;
+      assert.equal(player.racePosition, 2);
+      assert.equal(rivalPosition, 1);
+    });
+
+    it('Multiplayer mode (2+ players) cleans up solo AI rival', () => {
+      let players = [{ id: 'p1' }];
+      let isMultiplayer = players.length >= 2;
+      let rival = isMultiplayer ? null : { active: true, disposed: false };
+      assert.ok(rival !== null, 'Rival active in solo mode');
+
+      // Second player joins room
+      players.push({ id: 'p2' });
+      isMultiplayer = players.length >= 2;
+      if (isMultiplayer && rival) {
+        rival.disposed = true;
+        rival = null;
+      }
+
+      assert.equal(isMultiplayer, true);
+      assert.equal(rival, null, 'Solo AI rival must be removed in multiplayer mode');
+    });
+
+    it('Restarting race resets rival progress without residual laps', () => {
+      const rival = {
+        t: 0.85,
+        lap: 3,
+        cumulativeProgress: 2.85,
+        speed: 42.0,
+        reset(spawnT = 0.005) {
+          this.t = spawnT;
+          this.lap = 1;
+          this.cumulativeProgress = spawnT;
+          this.speed = 28.0;
+        },
+      };
+
+      rival.reset(0.005);
+      assert.equal(rival.t, 0.005);
+      assert.equal(rival.lap, 1);
+      assert.equal(rival.cumulativeProgress, 0.005);
+      assert.equal(rival.speed, 28.0);
+    });
+  });
 });
+

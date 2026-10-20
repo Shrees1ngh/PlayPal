@@ -883,9 +883,16 @@ export default function NitroHUD({
                     )}
                   </>
                 ) : (
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: '#00FF88' }}>
-                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#00FF88' }} /> SOLO RUN
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p1.color || '#FF0055' }}>
+                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: p1.color || '#FF0055' }} /> {p1.avatar} P1
+                    </span>
+                    {minimap?.rival && (
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: '#f5b820' }}>
+                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f5b820' }} /> ⚡ RIVAL
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -937,6 +944,12 @@ export default function NitroHUD({
                   ))
                 ) : (
                   <>
+                    {minimap?.rival && (
+                      <g transform={`translate(${minimap.rival.x}, ${minimap.rival.y})`}>
+                        <circle r="8" fill="rgba(245, 184, 32, 0.35)" />
+                        <circle r="4.5" fill="#f5b820" stroke="#ffffff" strokeWidth="1.5" />
+                      </g>
+                    )}
                     {minimap?.player && (
                       <g transform={`translate(${minimap.player.x}, ${minimap.player.y})`}>
                         <circle r="9" fill="rgba(0, 255, 136, 0.35)" />

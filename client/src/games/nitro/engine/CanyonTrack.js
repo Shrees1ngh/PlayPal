@@ -7,23 +7,16 @@ import * as THREE from 'three';
  * stratified canyon rock formations, instanced roadside boulders (1 draw call),
  * and dynamic player-tracking shadow maps.
  */
-export class CanyonTrack {
-  constructor(scene) {
-    this.scene = scene;
-    this.disposables = [];
-    this.textures = [];
-    this.roadWidth = 14.0; // 14m wide asphalt highway
-    this.trackLength = 0;
-
-    // Performance & Vector Reuse (Phase 4)
-    this._tempPos = new THREE.Vector3();
-    this._toCar = new THREE.Vector3();
-    this._binormal = new THREE.Vector3();
-    this._up = new THREE.Vector3(0, 1, 0);
-    this._cachedT = 0;
-    this._hasCachedT = false;
-    this._lastQueryPos = new THREE.Vector3(-999999, -999999, -999999);
-    this._telemetryResult = {
+/**
+ * Factory helper for independent per-vehicle track telemetry and collision cache.
+ * Prevents multiple racing vehicles from thrashing each other's cached spline coordinates.
+ */
+export function createTrackTelemetryCache() {
+  return {
+    cachedT: 0,
+    hasCachedT: false,
+    lastQueryPos: new THREE.Vector3(-999999, -999999, -999999),
+    telemetryResult: {
       t: 0,
       trackPoint: new THREE.Vector3(),
       tangent: new THREE.Vector3(),
@@ -31,8 +24,8 @@ export class CanyonTrack {
       lateralDist: 0,
       isOffRoad: false,
       isWallCollision: false,
-    };
-    this._collisionResult = {
+    },
+    collisionResult: {
       collided: false,
       clampedX: 0,
       clampedZ: 0,
@@ -41,15 +34,53 @@ export class CanyonTrack {
       tangentHeading: 0,
       lateralDist: 0,
       maxAllowedDist: 0,
-    };
+    },
+  };
+}
+
+/**
+ * High-Fidelity PBR Canyon Highway & Sunset Environment
+ * Features procedural PBR asphalt (diffuse, normal, and roughness maps),
+ * retro-reflective lit road markings, corrugated W-beam guardrails,
+ * stratified canyon rock formations, instanced roadside boulders (1 draw call),
+ * and dynamic player-tracking shadow maps.
+ */
+export class CanyonTrack {
+  constructor(scene) {
+    this.scene = scene;
+    this.disposables = [];
+    this.textures = [];
+    this.roadWidth = 14.0; // 14m wide asphalt highway
+    this.trackLength = 0;
+
+    // Performance & Vector Reuse
+    this._tempPos = new THREE.Vector3();
+    this._tempSplinePt = new THREE.Vector3();
+    this._tempCandidatePt = new THREE.Vector3();
+    this._toCar = new THREE.Vector3();
+    this._binormal = new THREE.Vector3();
+    this._up = new THREE.Vector3(0, 1, 0);
+
+    // Default internal fallback cache (used when caller does not provide independent cache)
+    this._defaultCache = createTrackTelemetryCache();
 
     this.init();
   }
 
-  resetTelemetryCache(initialT = 0) {
-    this._cachedT = initialT;
-    this._hasCachedT = true;
-    this._lastQueryPos.set(-999999, -999999, -999999);
+  // Backward compatibility getters/setters for legacy callers
+  get _cachedT() { return this._defaultCache.cachedT; }
+  set _cachedT(v) { this._defaultCache.cachedT = v; }
+  get _hasCachedT() { return this._defaultCache.hasCachedT; }
+  set _hasCachedT(v) { this._defaultCache.hasCachedT = v; }
+  get _lastQueryPos() { return this._defaultCache.lastQueryPos; }
+  get _telemetryResult() { return this._defaultCache.telemetryResult; }
+  get _collisionResult() { return this._defaultCache.collisionResult; }
+
+  resetTelemetryCache(initialT = 0, cache = null) {
+    const c = cache || this._defaultCache;
+    c.cachedT = initialT;
+    c.hasCachedT = true;
+    c.lastQueryPos.set(-999999, -999999, -999999);
   }
 
   getMinimapPoints() {
@@ -285,6 +316,17 @@ export class CanyonTrack {
     this.sampleCount = 420;
     this.curvePoints = this.curve.getPoints(this.sampleCount);
     this.trackLength = this.curve.getLength();
+
+    // Fast, zero-allocation coarse sample lookup tables for O(1) spline searches
+    const sampleTotal = this.curvePoints.length;
+    this._sampleX = new Float32Array(sampleTotal);
+    this._sampleZ = new Float32Array(sampleTotal);
+    this._sampleT = new Float32Array(sampleTotal);
+    for (let i = 0; i < sampleTotal; i++) {
+      this._sampleX[i] = this.curvePoints[i].x;
+      this._sampleZ[i] = this.curvePoints[i].z;
+      this._sampleT[i] = (i / this.sampleCount) % 1;
+    }
   }
 
   createRoadMesh() {
@@ -1071,56 +1113,69 @@ export class CanyonTrack {
   }
 
   _findGlobalClosestT(position) {
+    if (!this._sampleT || this._sampleT.length === 0) return 0;
     let closestDistSq = Infinity;
-    let closestT = 0;
-    const samples = 100;
-    for (let i = 0; i < samples; i++) {
-      const t = i / samples;
-      const p = this.curve.getPointAt(t);
-      const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+    let closestIdx = 0;
+    const px = position.x;
+    const pz = position.z;
+    const count = this._sampleT.length;
+
+    // 1. Fast coarse scan over precomputed contiguous coordinates (0 vector allocations)
+    for (let i = 0; i < count; i++) {
+      const dx = this._sampleX[i] - px;
+      const dz = this._sampleZ[i] - pz;
+      const dSq = dx * dx + dz * dz;
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
-        closestT = t;
+        closestIdx = i;
       }
     }
-    const step = 1 / (samples * 4);
-    for (let offset = -step * 2; offset <= step * 2; offset += step * 0.5) {
-      const t = (closestT + offset + 1) % 1;
-      const p = this.curve.getPointAt(t);
-      const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+
+    const coarseT = this._sampleT[closestIdx];
+    const step = 1 / this.sampleCount;
+    let bestT = coarseT;
+
+    // 2. Local refinement around closest coarse step with reusable vector
+    for (let offset = -step; offset <= step; offset += step * 0.1) {
+      const t = (coarseT + offset + 1) % 1;
+      this.curve.getPointAt(t, this._tempCandidatePt);
+      const dx = this._tempCandidatePt.x - px;
+      const dz = this._tempCandidatePt.z - pz;
+      const dSq = dx * dx + dz * dz;
       if (dSq < closestDistSq) {
         closestDistSq = dSq;
-        closestT = t;
+        bestT = t;
       }
     }
-    return closestT;
+    return bestT;
   }
 
-  getTrackTelemetry(position) {
+  getTrackTelemetry(position, cache = null) {
     if (!this.curve || !position) return null;
+    const c = cache || this._defaultCache;
 
     // Reuse telemetry if querying exact or nearly identical position (e.g. within 10cm)
-    if (this._hasCachedT && this._lastQueryPos.distanceToSquared(position) < 0.01) {
-      return this._telemetryResult;
+    if (c.hasCachedT && c.lastQueryPos.distanceToSquared(position) < 0.01) {
+      return c.telemetryResult;
     }
 
     let closestDistSq = Infinity;
-    let closestT = this._cachedT;
-    let closestPoint = null;
+    let closestT = c.cachedT;
+    let closestPoint = this._tempSplinePt;
 
-    if (this._hasCachedT) {
-      // Localized window search around cachedT (covers wrap-around safely and prevents track segment snapping)
+    if (c.hasCachedT) {
+      // Localized window search around vehicle's own cachedT (no interference from other cars)
       const windowSamples = 28;
       const halfWindow = 0.05;
       const step = (halfWindow * 2) / windowSamples;
       for (let i = -windowSamples / 2; i <= windowSamples / 2; i++) {
-        const t = (this._cachedT + i * step + 1) % 1;
-        const p = this.curve.getPointAt(t);
-        const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+        const t = (c.cachedT + i * step + 1) % 1;
+        this.curve.getPointAt(t, this._tempCandidatePt);
+        const dSq = (this._tempCandidatePt.x - position.x) ** 2 + (this._tempCandidatePt.z - position.z) ** 2;
         if (dSq < closestDistSq) {
           closestDistSq = dSq;
           closestT = t;
-          closestPoint = p;
+          closestPoint.copy(this._tempCandidatePt);
         }
       }
 
@@ -1129,51 +1184,54 @@ export class CanyonTrack {
         const refineStep = 0.0006;
         for (let offset = -step; offset <= step; offset += refineStep) {
           const t = (closestT + offset + 1) % 1;
-          const p = this.curve.getPointAt(t);
-          const dSq = (p.x - position.x) ** 2 + (p.z - position.z) ** 2;
+          this.curve.getPointAt(t, this._tempCandidatePt);
+          const dSq = (this._tempCandidatePt.x - position.x) ** 2 + (this._tempCandidatePt.z - position.z) ** 2;
           if (dSq < closestDistSq) {
             closestDistSq = dSq;
             closestT = t;
-            closestPoint = p;
+            closestPoint.copy(this._tempCandidatePt);
           }
         }
-        this._cachedT = closestT;
+        c.cachedT = closestT;
       } else {
         // Fallback: Global search (only if car was warped or reset)
         closestT = this._findGlobalClosestT(position);
-        this._cachedT = closestT;
-        closestPoint = this.curve.getPointAt(closestT);
+        c.cachedT = closestT;
+        this.curve.getPointAt(closestT, closestPoint);
       }
     } else {
       closestT = this._findGlobalClosestT(position);
-      this._cachedT = closestT;
-      this._hasCachedT = true;
-      closestPoint = this.curve.getPointAt(closestT);
+      c.cachedT = closestT;
+      c.hasCachedT = true;
+      this.curve.getPointAt(closestT, closestPoint);
     }
 
     // Reuse tangent vector
-    this.curve.getTangentAt(closestT, this._telemetryResult.tangent).normalize();
-    this._binormal.crossVectors(this._telemetryResult.tangent, this._up).normalize();
-    this._telemetryResult.binormal.copy(this._binormal);
-    this._telemetryResult.trackPoint.copy(closestPoint);
-    this._telemetryResult.t = closestT;
+    this.curve.getTangentAt(closestT, c.telemetryResult.tangent).normalize();
+    this._binormal.crossVectors(c.telemetryResult.tangent, this._up).normalize();
+    c.telemetryResult.binormal.copy(this._binormal);
+    c.telemetryResult.trackPoint.copy(closestPoint);
+    c.telemetryResult.t = closestT;
 
     this._toCar.subVectors(position, closestPoint);
     const lateralDist = this._toCar.dot(this._binormal);
     const halfW = this.roadWidth / 2;
 
-    this._telemetryResult.lateralDist = lateralDist;
-    this._telemetryResult.isOffRoad = Math.abs(lateralDist) > halfW;
-    this._telemetryResult.isWallCollision = Math.abs(lateralDist) > halfW + 0.12;
+    c.telemetryResult.lateralDist = lateralDist;
+    c.telemetryResult.isOffRoad = Math.abs(lateralDist) > halfW;
+    c.telemetryResult.isWallCollision = Math.abs(lateralDist) > halfW + 0.12;
 
-    this._lastQueryPos.copy(position);
-    return this._telemetryResult;
+    c.lastQueryPos.copy(position);
+    return c.telemetryResult;
   }
 
-  checkCollision(nextX, nextZ, carHeading = 0) {
+  checkCollision(nextX, nextZ, carHeading = 0, cache = null) {
     this._tempPos.set(nextX, 0, nextZ);
-    const info = this.getTrackTelemetry(this._tempPos);
+    const info = this.getTrackTelemetry(this._tempPos, cache);
     if (!info) return { collided: false };
+
+    const c = cache || this._defaultCache;
+    const res = c.collisionResult;
 
     const halfW = this.roadWidth / 2;
     // Hard barrier limit: 7.90m (strictly inside the 8.05m physical steel rail)
@@ -1192,19 +1250,19 @@ export class CanyonTrack {
       const clampedX = info.trackPoint.x + info.binormal.x * (sign * maxCenterDist);
       const clampedZ = info.trackPoint.z + info.binormal.z * (sign * maxCenterDist);
 
-      this._collisionResult.collided = true;
-      this._collisionResult.clampedX = clampedX;
-      this._collisionResult.clampedZ = clampedZ;
-      this._collisionResult.normalX = -info.binormal.x * sign;
-      this._collisionResult.normalZ = -info.binormal.z * sign;
-      this._collisionResult.tangentHeading = tangentHeading;
-      this._collisionResult.lateralDist = info.lateralDist;
-      this._collisionResult.maxAllowedDist = maxCenterDist;
-      return this._collisionResult;
+      res.collided = true;
+      res.clampedX = clampedX;
+      res.clampedZ = clampedZ;
+      res.normalX = -info.binormal.x * sign;
+      res.normalZ = -info.binormal.z * sign;
+      res.tangentHeading = tangentHeading;
+      res.lateralDist = info.lateralDist;
+      res.maxAllowedDist = maxCenterDist;
+      return res;
     }
 
-    this._collisionResult.collided = false;
-    return this._collisionResult;
+    res.collided = false;
+    return res;
   }
 
 

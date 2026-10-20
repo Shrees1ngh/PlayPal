@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createVehicleModel } from './VehicleModel';
+import { createTrackTelemetryCache } from './CanyonTrack';
 
 /**
  * AI Competitor Racer
@@ -38,6 +39,8 @@ export class RivalVehicle {
 
     this.position = new THREE.Vector3();
     this.radius = 1.4;
+    this.lateralVelocity = 0;
+    this.trackCache = createTrackTelemetryCache();
 
     this.updateTransform(0);
   }
@@ -107,6 +110,14 @@ export class RivalVehicle {
     const offsetLerp = dt > 0 ? (1 - Math.pow(1 - 0.08, dt * 60)) : 1.0;
     this.actualLaneOffset += (desiredOffset - this.actualLaneOffset) * offsetLerp;
 
+    // Apply lateral collision bump impulse if bumped by player
+    if (Math.abs(this.lateralVelocity) > 0.01) {
+      this.actualLaneOffset += this.lateralVelocity * (dt || 0.016);
+      this.lateralVelocity *= Math.pow(0.85, (dt || 0.016) * 60);
+    }
+    // Safety clamp to ensure rival never clips through outer canyon guardrails
+    this.actualLaneOffset = Math.max(-5.2, Math.min(5.2, this.actualLaneOffset));
+
     this.position.copy(pt).addScaledVector(binormal, this.actualLaneOffset);
     this.position.y = pt.y;
 
@@ -170,6 +181,10 @@ export class RivalVehicle {
     this.cumulativeProgress = t;
     this.checkpoints = [false, false, false];
     this.actualLaneOffset = this.laneOffset;
+    this.lateralVelocity = 0;
+    if (this.trackCache) {
+      this.trackCache.hasCachedT = false;
+    }
     this.speed = 28.0;
     this.updateTransform(0);
   }

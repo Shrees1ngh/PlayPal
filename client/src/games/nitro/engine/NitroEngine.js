@@ -8,6 +8,7 @@ import { CanyonTrack } from './CanyonTrack';
 import { ParticleSystem } from './ParticleSystem';
 import { SkidmarkSystem } from './SkidmarkSystem';
 import { Vehicle } from './Vehicle';
+import { RivalVehicle } from './RivalVehicle';
 import { FollowCamera } from './FollowCamera';
 import { InputController } from './InputController';
 
@@ -240,6 +241,18 @@ export class NitroEngine {
         },
       ];
 
+      // Initialize AI Rival for Solo Racing Mode
+      this.rival = new RivalVehicle(
+        this.scene,
+        this.track,
+        this.particleSystem,
+        this.skidmarkSystem
+      );
+      this.rivalNameTag = createArcadePlayerMarker('Rival AI', '⚡', '#f5b820', 2);
+      if (this.rivalNameTag) {
+        this.rival.model.root.add(this.rivalNameTag);
+      }
+
       this.followCamera1 = new FollowCamera(this.camera1);
       this.followCamera2 = new FollowCamera(this.camera2);
       this.followCameras = [this.followCamera1, this.followCamera2];
@@ -342,6 +355,33 @@ export class NitroEngine {
         : [{ id: 'default', playerIndex: 1, color: this.playerColor, name: 'P1', avatar: '🚀' }];
 
     this.isMultiplayer = list.length >= 2;
+
+    if (this.isMultiplayer) {
+      // In multiplayer (2+ human players), clean up solo AI rival
+      if (this.rival) {
+        if (this.rivalNameTag) {
+          this.rival.model.root.remove(this.rivalNameTag);
+          if (this.rivalNameTag.material) this.rivalNameTag.material.dispose();
+          this.rivalNameTag = null;
+        }
+        this.rival.dispose();
+        this.rival = null;
+      }
+    } else {
+      // In solo mode, ensure AI rival is present
+      if (!this.rival && this.track && this.scene) {
+        this.rival = new RivalVehicle(
+          this.scene,
+          this.track,
+          this.particleSystem,
+          this.skidmarkSystem
+        );
+        this.rivalNameTag = createArcadePlayerMarker('Rival AI', '⚡', '#f5b820', 2);
+        if (this.rivalNameTag) {
+          this.rival.model.root.add(this.rivalNameTag);
+        }
+      }
+    }
 
 
     // Grow vehicles list if more phones joined
@@ -506,6 +546,22 @@ export class NitroEngine {
         this.vehicle.reset(spawnPos.x, spawnPos.z, heading, spawnPos.y);
       }
 
+      if (this.rival) {
+        const rivalSlot = gridSlots[1];
+        const rivalSpawnPos = startPt
+          .clone()
+          .addScaledVector(binormal, rivalSlot[0])
+          .addScaledVector(tangent, rivalSlot[1]);
+        this.rival.reset(0.005);
+        this.rival.position.copy(rivalSpawnPos);
+        this.rival.heading = heading;
+        this.rival.updateTransform(0);
+      }
+
+      if (this.inputController) {
+        this.inputController.resetMobileInputs();
+      }
+
       if (this.followCameras) {
         this.followCameras.forEach((fc) => fc.reset());
       } else if (this.followCamera) {
@@ -513,7 +569,7 @@ export class NitroEngine {
       }
     } else {
       // Place primary car at the nearest road point with the track tangent heading
-      const tInfo = this.track.getTrackTelemetry(this.vehicle.position);
+      const tInfo = this.track.getTrackTelemetry(this.vehicle.position, this.vehicle.trackCache);
       if (tInfo && tInfo.trackPoint && tInfo.tangent) {
         const tangentHeading = Math.atan2(tInfo.tangent.x, tInfo.tangent.z);
         this.vehicle.reset(
@@ -543,6 +599,12 @@ export class NitroEngine {
     this.playerCumulativeProgress = 0;
     this.playerCheckpoints = [false, false, false];
     this.prevPlayerT = 0;
+    if (this.inputController) {
+      this.inputController.resetMobileInputs();
+    }
+    if (this.rival) {
+      this.rival.reset(0.005);
+    }
     this.resetVehicle(true);
   }
 
@@ -720,9 +782,9 @@ export class NitroEngine {
 
           entry.vehicle.update(this.FIXED_DT, input, this.track);
 
-          // Track checkpoints and laps per player vehicle
+          // Track checkpoints and laps per player vehicle using isolated vehicle trackCache
           if (this.track && this.track.curve) {
-            const pInfo = this.track.getTrackTelemetry(entry.vehicle.position);
+            const pInfo = this.track.getTrackTelemetry(entry.vehicle.position, entry.vehicle.trackCache);
             if (pInfo) {
               if (pInfo.t >= 0.20 && pInfo.t < 0.40) entry.checkpoints[0] = true;
               if (pInfo.t >= 0.45 && pInfo.t < 0.65) entry.checkpoints[1] = true;
@@ -748,11 +810,38 @@ export class NitroEngine {
           }
         }
 
+        // Step AI Rival racer in Solo mode
+        if (!this.isMultiplayer && this.rival) {
+          if (this.raceState === 'COUNTDOWN') {
+            this.rival.speed = 0;
+          } else if (this.raceState === 'RACING') {
+            const playerProgress = this.vehicles[0]?.cumulativeProgress || 0;
+            this.rival.update(this.FIXED_DT, playerProgress);
+
+            if (this.rival.lap > this.TOTAL_LAPS && this.raceState !== 'FINISHED') {
+              this.raceState = 'FINISHED';
+            }
+          } else if (this.raceState === 'FINISHED') {
+            this.rival.speed = Math.max(0, this.rival.speed - 12.0 * this.FIXED_DT);
+          }
+
+          // Car-to-car collision resolution between solo player and AI rival
+          if (this.vehicles[0]?.vehicle) {
+            this._resolveCarCollision(this.vehicles[0].vehicle, this.rival);
+          }
+        }
+
         // Relative player rankings based on cumulative progress
-        const sorted = [...this.vehicles].sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
-        sorted.forEach((e, rIdx) => {
-          e.racePosition = rIdx + 1;
-        });
+        if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
+          const pProg = this.vehicles[0].cumulativeProgress;
+          const rProg = this.rival.cumulativeProgress;
+          this.vehicles[0].racePosition = pProg >= rProg ? 1 : 2;
+        } else {
+          const sorted = [...this.vehicles].sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
+          sorted.forEach((e, rIdx) => {
+            e.racePosition = rIdx + 1;
+          });
+        }
 
         // Car-to-Car collisions between player vehicles
         for (let i = 0; i < this.vehicles.length; i++) {
@@ -879,7 +968,7 @@ export class NitroEngine {
       // Per-player rich telemetry array
       const playersTelem = this.vehicles.map((e) => {
         const driftInfo = e.vehicle.getDriftTelemetry();
-        const pInfo = this.track && this.track.curve ? this.track.getTrackTelemetry(e.vehicle.position) : null;
+        const pInfo = this.track && this.track.curve ? this.track.getTrackTelemetry(e.vehicle.position, e.vehicle.trackCache) : null;
         return {
           id: e.id,
           playerIndex: e.playerIndex,
@@ -904,7 +993,32 @@ export class NitroEngine {
 
       const p1 = this.vehicles[0];
       const p1Drift = p1 ? p1.vehicle.getDriftTelemetry() : { isDrifting: false, driftScore: 0, driftMultiplier: 1.0, driftComboActive: false };
-      const p1Info = this.track && this.track.curve && p1 ? this.track.getTrackTelemetry(p1.vehicle.position) : null;
+      const p1Info = this.track && this.track.curve && p1 ? this.track.getTrackTelemetry(p1.vehicle.position, p1.vehicle.trackCache) : null;
+
+      // In solo mode, include AI Rival in telemetry list for HUD radar and leaderboard
+      if (!this.isMultiplayer && this.rival && p1) {
+        const rivalRank = p1.racePosition === 1 ? 2 : 1;
+        playersTelem.push({
+          id: 'rival_ai',
+          playerIndex: 2,
+          name: 'Rival AI',
+          color: '#f5b820',
+          avatar: '⚡',
+          speedKmh: this.rival.getSpeedKmh(),
+          nitro: 100,
+          isNitroActive: false,
+          isReversing: false,
+          isDrifting: this.rival.isDrifting,
+          driftScore: 0,
+          driftMultiplier: 1.0,
+          lap: Math.min(this.TOTAL_LAPS, this.rival.lap),
+          racePosition: rivalRank,
+          trackProgress: Math.round(this.rival.t * 100),
+          bestLapTime: null,
+          bestLapTimeFormatted: '--:--.--',
+          minimapCoord: this.track ? this.track.getMinimapCoord(this.rival.position) : { x: 80, y: 80 },
+        });
+      }
 
       this.onTelemetryUpdate({
         speedKmh: p1.vehicle.getSpeedKmh(),
@@ -928,7 +1042,7 @@ export class NitroEngine {
         bestLapTimeFormatted: formatTime(p1.bestLapTime),
         lap: Math.min(this.TOTAL_LAPS, p1.lap),
         totalLaps: this.TOTAL_LAPS,
-        racePosition: this.isMultiplayer ? p1.racePosition : 1,
+        racePosition: p1 ? p1.racePosition : 1,
         trackProgress: Math.round((p1Info?.t || 0) * 100),
         isMultiplayer: this.isMultiplayer,
         viewMode: this.viewMode,
@@ -936,6 +1050,7 @@ export class NitroEngine {
         minimap: {
           points: this.track ? this.track.getMinimapPoints() : [],
           player: this.track && p1 ? this.track.getMinimapCoord(p1.vehicle.position) : { x: 80, y: 80 },
+          rival: this.track && this.rival ? this.track.getMinimapCoord(this.rival.position) : null,
           players: playersTelem.map((p) => ({
             id: p.id,
             name: p.name,
@@ -994,6 +1109,16 @@ export class NitroEngine {
     if (this.vehicle) {
       this.vehicle.dispose();
       this.vehicle = null;
+    }
+
+    if (this.rival) {
+      if (this.rivalNameTag) {
+        this.rival.model.root.remove(this.rivalNameTag);
+        if (this.rivalNameTag.material) this.rivalNameTag.material.dispose();
+        this.rivalNameTag = null;
+      }
+      this.rival.dispose();
+      this.rival = null;
     }
 
 

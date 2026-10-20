@@ -271,6 +271,7 @@ export default function TankArenaGame({ players, socket, onBackToLobby, onGameWi
     engine.powerups = [];
     engine.treads = [];
     engine.roundActive = true;
+    inputsRef.current = {};
     setMatchWinner(null);
   };
 
