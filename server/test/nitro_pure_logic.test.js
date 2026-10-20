@@ -343,5 +343,211 @@ describe('Nitro Mayhem: Pure Logic Unit Tests', () => {
       assert.equal(rival.speed, 28.0);
     });
   });
+
+  describe('7. Camera Modes & Dynamic View Transitions', () => {
+    it('Cycles correctly through Chase, Hood, and Bumper camera modes without corrupting position', () => {
+      const cameraModes = ['chase', 'hood', 'bumper'];
+      let currentMode = 'chase';
+
+      const nextMode = (mode) => {
+        const idx = cameraModes.indexOf(mode);
+        return cameraModes[(idx + 1) % cameraModes.length];
+      };
+
+      currentMode = nextMode(currentMode);
+      assert.equal(currentMode, 'hood');
+
+      currentMode = nextMode(currentMode);
+      assert.equal(currentMode, 'bumper');
+
+      currentMode = nextMode(currentMode);
+      assert.equal(currentMode, 'chase');
+    });
+
+    it('Clamps camera roll within maximum safety bounds to prevent vertigo', () => {
+      const maxRoll = 0.16; // ~9.2 degrees
+      const clampRoll = (roll) => Math.max(-maxRoll, Math.min(maxRoll, roll));
+
+      assert.equal(clampRoll(0.08), 0.08);
+      assert.equal(clampRoll(0.25), 0.16);
+      assert.equal(clampRoll(-0.30), -0.16);
+    });
+  });
+
+  describe('8. Multi-Viewport Layout Geometry (2, 3, and 4 Players)', () => {
+    it('Calculates correct aspect ratios and scissor boundaries for 2-player vertical split', () => {
+      const W = 1920;
+      const H = 1080;
+      const halfW = Math.floor(W / 2);
+
+      // P1 (Left Viewport)
+      const p1Viewport = { x: 0, y: 0, w: halfW, h: H };
+      const p1Aspect = p1Viewport.w / p1Viewport.h;
+
+      // P2 (Right Viewport)
+      const p2Viewport = { x: halfW, y: 0, w: W - halfW, h: H };
+      const p2Aspect = p2Viewport.w / p2Viewport.h;
+
+      assert.equal(p1Viewport.w, 960);
+      assert.equal(p2Viewport.w, 960);
+      assert.equal(p1Aspect, 960 / 1080);
+      assert.equal(p2Aspect, 960 / 1080);
+    });
+
+    it('Calculates correct boundaries for 3-player layout (Top Full, Bottom-Left, Bottom-Right)', () => {
+      const W = 1920;
+      const H = 1080;
+      const halfW = Math.floor(W / 2);
+      const halfH = Math.floor(H / 2);
+
+      // P1 (Top Full)
+      const p1 = { x: 0, y: halfH, w: W, h: H - halfH };
+      // P2 (Bottom Left)
+      const p2 = { x: 0, y: 0, w: halfW, h: halfH };
+      // P3 (Bottom Right)
+      const p3 = { x: halfW, y: 0, w: W - halfW, h: halfH };
+
+      assert.equal(p1.w, 1920);
+      assert.equal(p1.h, 540);
+      assert.equal(p2.w, 960);
+      assert.equal(p2.h, 540);
+      assert.equal(p3.w, 960);
+      assert.equal(p3.h, 540);
+
+      // Verify no overlap between bottom viewports
+      assert.equal(p2.x + p2.w, p3.x);
+    });
+
+    it('Calculates correct 2x2 grid for 4-player layout', () => {
+      const W = 1920;
+      const H = 1080;
+      const halfW = Math.floor(W / 2);
+      const halfH = Math.floor(H / 2);
+
+      const viewports = [
+        { id: 'p1', x: 0, y: halfH, w: halfW, h: H - halfH },
+        { id: 'p2', x: halfW, y: halfH, w: W - halfW, h: H - halfH },
+        { id: 'p3', x: 0, y: 0, w: halfW, h: halfH },
+        { id: 'p4', x: halfW, y: 0, w: W - halfW, h: halfH },
+      ];
+
+      viewports.forEach((vp) => {
+        assert.equal(vp.w, 960);
+        assert.equal(vp.h, 540);
+        assert.equal(vp.w / vp.h, 16 / 9);
+      });
+    });
+  });
+
+  describe('9. Online Snapshot Serialization & Interpolation Logic', () => {
+    it('Serializes authoritative vehicle race snapshot without circular references or leaking unneeded objects', () => {
+      const vehicle = {
+        position: { x: 12.5, y: 1.2, z: -44.8 },
+        heading: 1.57,
+        speed: 38.2,
+        steeringAngle: -0.15,
+        isDrifting: true,
+        lateralVelocity: -4.2,
+        nitro: 85.0,
+        isNitroActive: false,
+      };
+
+      const entry = {
+        id: 'p_1',
+        playerIndex: 1,
+        vehicle,
+        lap: 2,
+        cumulativeProgress: 1.45,
+        racePosition: 1,
+      };
+
+      const snapshot = {
+        timestamp: 1690000000,
+        raceState: 'RACING',
+        countdownTimer: -1.0,
+        raceTimer: 45.2,
+        vehicles: [
+          {
+            id: entry.id,
+            playerIndex: entry.playerIndex,
+            x: entry.vehicle.position.x,
+            y: entry.vehicle.position.y,
+            z: entry.vehicle.position.z,
+            heading: entry.vehicle.heading,
+            speed: entry.vehicle.speed,
+            steeringAngle: entry.vehicle.steeringAngle,
+            isDrifting: entry.vehicle.isDrifting,
+            lateralVelocity: entry.vehicle.lateralVelocity,
+            nitro: entry.vehicle.nitro,
+            isNitroActive: entry.vehicle.isNitroActive,
+            lap: entry.lap,
+            cumulativeProgress: entry.cumulativeProgress,
+            racePosition: entry.racePosition,
+          },
+        ],
+      };
+
+      const json = JSON.stringify(snapshot);
+      assert.ok(json.length > 0);
+      const parsed = JSON.parse(json);
+      assert.equal(parsed.vehicles[0].x, 12.5);
+      assert.equal(parsed.vehicles[0].speed, 38.2);
+      assert.equal(parsed.vehicles[0].lap, 2);
+    });
+
+    it('Interpolates angular heading across 0/2pi wrapping without 360 degree spinout snap', () => {
+      const currentHeading = 6.20; // ~355 degrees
+      const targetHeading = 0.10;  // ~5 degrees
+      const interpRate = 0.5;
+
+      // Wrap-safe shortest angular difference
+      const diffHeading = Math.atan2(
+        Math.sin(targetHeading - currentHeading),
+        Math.cos(targetHeading - currentHeading)
+      );
+
+      const nextHeading = currentHeading + diffHeading * interpRate;
+      assert.ok(diffHeading > 0, 'Shortest direction should be forward clockwise');
+      assert.ok(Math.abs(diffHeading) < 0.4, 'Difference should be small (~0.18 rad), not ~6.1 rad');
+      assert.ok(nextHeading > currentHeading, 'Moves in the right direction');
+    });
+  });
+
+  describe('10. Tilt Sensor Normalization & Calibration Mathematics', () => {
+    const calculateSteer = (rawAngle, calibrationOffset, deadzone = 2.0, maxSteerAngle = 26.0) => {
+      const offsetAngle = rawAngle - calibrationOffset;
+      if (Math.abs(offsetAngle) <= deadzone) return 0;
+      const sign = Math.sign(offsetAngle);
+      const effAngle = Math.min(maxSteerAngle, Math.max(-maxSteerAngle, offsetAngle));
+      const steer = sign * ((Math.abs(effAngle) - deadzone) / (maxSteerAngle - deadzone));
+      return Math.max(-1, Math.min(1, Number(steer.toFixed(2))));
+    };
+
+    it('Zero steer within deadzone around neutral orientation', () => {
+      assert.equal(calculateSteer(0, 0), 0);
+      assert.equal(calculateSteer(1.5, 0), 0);
+      assert.equal(calculateSteer(-1.8, 0), 0);
+    });
+
+    it('Calibrates off-center phone holding position as neutral zero', () => {
+      // User holds phone tilted 12 degrees to the right naturally
+      const userOffset = 12.0;
+
+      // In that neutral position, steer is exactly 0
+      assert.equal(calculateSteer(12.0, userOffset), 0);
+
+      // Tilting past calibrated position steers correctly
+      assert.ok(calculateSteer(20.0, userOffset) > 0);
+      assert.ok(calculateSteer(4.0, userOffset) < 0);
+    });
+
+    it('Clamps smoothly at maximum steering lock without exceeding [-1.0, 1.0]', () => {
+      assert.equal(calculateSteer(26.0, 0), 1.0);
+      assert.equal(calculateSteer(45.0, 0), 1.0);
+      assert.equal(calculateSteer(-26.0, 0), -1.0);
+      assert.equal(calculateSteer(-90.0, 0), -1.0);
+    });
+  });
 });
+
 

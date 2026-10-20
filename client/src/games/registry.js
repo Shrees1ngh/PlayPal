@@ -1,15 +1,11 @@
-import ReactionGame from './ReactionGame';
 import TankArenaGame from './TankArenaGame';
 import DrawGame from './DrawGame';
-import PlaygroundGame from './PlaygroundGame';
 import QuizGame from './QuizGame';
 import PongGame from './PongGame';
 import NitroGame from './nitro/NitroGame';
 
-import ReactionController from '../components/controllers/ReactionController';
 import TankController from '../components/controllers/TankController';
 import DrawController from '../components/controllers/DrawController';
-import PlaygroundController from '../components/controllers/PlaygroundController';
 import QuizController from '../components/controllers/QuizController';
 import PongController from '../components/controllers/PongController';
 import NitroController from '../components/controllers/NitroController';
@@ -137,58 +133,6 @@ export const GAMES = [
     },
   },
   {
-    id: 'reaction',
-    title: 'Reaction Blitz',
-    badge: 'LIGHTNING DUEL',
-    icon: '⚡',
-    minPlayers: 2,
-    maxPlayers: 6,
-    color: 'var(--neon-pink)',
-    borderColor: 'rgba(255, 0, 127, 0.35)',
-    buttonClass: 'arcade-btn arcade-btn-pink',
-    buttonStyle: {},
-    description: 'High-stakes tap battle! Wait for the neon green flash and smash your controller. Features false start penalties and podium scores.',
-    instructions: [
-      'Watch the host screen count down 3... 2... 1...',
-      'Do NOT tap while it says "WAIT FOR IT" (False start = -100 pts).',
-      'The moment the screen flashes NEON GREEN, smash your buzzer button!',
-      'Fastest tap wins the round points based on millisecond reaction time.',
-    ],
-    HostComponent: ReactionGame,
-    ControllerComponent: ReactionController,
-    inputEvents: ['REACTION_TAP', 'BTN_DOWN'],
-    lifecycle: {
-      init: () => {},
-      cleanup: () => {},
-    },
-  },
-  {
-    id: 'playground',
-    title: 'Controls Playground',
-    badge: 'LATENCY SANDBOX',
-    icon: '🕹️',
-    minPlayers: 1,
-    maxPlayers: 6,
-    color: 'var(--neon-cyan)',
-    borderColor: 'rgba(0, 240, 255, 0.3)',
-    buttonClass: 'arcade-btn',
-    buttonStyle: {},
-    description: 'Test virtual analog joystick movement, button taps, particle pulses, and measure live real-time latency with phones.',
-    instructions: [
-      'Glide the virtual joystick to move your avatar smoothly on screen.',
-      'Tap Button A to send ripple wave pulses.',
-      'Tap Button B to execute high-speed turbo spins.',
-      'Check live real-time event counters and millisecond ping.',
-    ],
-    HostComponent: PlaygroundGame,
-    ControllerComponent: PlaygroundController,
-    inputEvents: ['JOYSTICK', 'BTN_DOWN', 'BTN_UP'],
-    lifecycle: {
-      init: () => {},
-      cleanup: () => {},
-    },
-  },
-  {
     id: 'nitro',
     title: 'Nitro Mayhem',
     badge: '3D CANYON DRIFT RACER',
@@ -205,16 +149,16 @@ export const GAMES = [
     },
     description: 'Stylized sunset canyon drift racing! Carve through winding red-rock mountain passes, pull high-speed sideways drifts with billowing tire smoke & skidmarks, and chase down rival supercars.',
     instructions: [
-      'Smartphone Steer: Tilt or drag the analog joystick on your phone screen to corner.',
-      'Smartphone Drive: Hold the green DRIVE pedal to accelerate smoothly.',
+      'Smartphone Steer: Tilt your phone or use the virtual steering wheel/thumbstick to turn.',
+      'Smartphone Drive: Hold the green GAS pedal to accelerate smoothly.',
       'Smartphone Brake & Reverse: Tap or hold the red BRAKE pedal to slow down or reverse.',
       'Drift Slide: Tap the orange DRIFT button while cornering to initiate high-speed sideways slides.',
-      'Nitro Surge: Hold the cyan NITRO BOOST button to unleash 200+ KM/H boost speed.',
+      'Nitro Surge: Hold the cyan BOOST button to unleash 200+ KM/H boost speed.',
       'Host Display: Watch the race leaderboard, canyon track, and speedometer on the main screen.',
     ],
     HostComponent: NitroGame,
     ControllerComponent: NitroController,
-    inputEvents: ['JOYSTICK', 'BTN_DOWN', 'BTN_UP'],
+    inputEvents: ['JOYSTICK', 'BTN_DOWN', 'BTN_UP', 'TILT_STEER', 'STEER'],
     lifecycle: {
       init: () => {},
       cleanup: () => {},

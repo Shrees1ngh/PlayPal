@@ -13,7 +13,7 @@ import { FollowCamera } from './FollowCamera';
 import { InputController } from './InputController';
 
 /**
- * Creates a sleek, arcade-style floating marker (NFS / Circuit Superstars style)
+ * Creates an arcade-style floating marker (Forza / Circuit Superstars style)
  * Features a glowing downward chevron arrow (▼) and compact pill badge.
  */
 function createArcadePlayerMarker(name, avatar, color = '#38bdf8', playerNum = 1) {
@@ -22,7 +22,6 @@ function createArcadePlayerMarker(name, avatar, color = '#38bdf8', playerNum = 1
   canvas.height = 96;
   const ctx = canvas.getContext('2d');
 
-  // Clear transparent
   ctx.clearRect(0, 0, 192, 96);
 
   // Downward Chevron Pointer (▼)
@@ -36,7 +35,6 @@ function createArcadePlayerMarker(name, avatar, color = '#38bdf8', playerNum = 1
   ctx.closePath();
   ctx.fill();
 
-  // Reset shadow for pill
   ctx.shadowBlur = 0;
 
   // Compact Pill Badge [ P1 • Avatar ]
@@ -79,18 +77,27 @@ function createArcadePlayerMarker(name, avatar, color = '#38bdf8', playerNum = 1
 }
 
 /**
- * NitroEngine — Master 3D Canyon Drift Racing Lifecycle
- * Orchestrates WebGLRenderer, Canyon Highway Environment, Drift Physics,
- * Particle Systems, AI Rival Racer, and Telemetry Updates.
+ * NitroEngine — Master 3D Canyon Racing Engine
+ * Orchestrates WebGLRenderer, Canyon Highway Environment, Vehicle Physics,
+ * Particle Systems, AI Rival Racer, 1-4 Player Viewports, and Online Snapshots.
  */
 export class NitroEngine {
-  constructor({ container, onTelemetryUpdate, onPauseToggle, onError, onLoaded, playerColor = '#9a6bb2' }) {
+  constructor({
+    container,
+    onTelemetryUpdate,
+    onPauseToggle,
+    onError,
+    onLoaded,
+    playerColor = '#9a6bb2',
+    isOwner = true,
+  }) {
     this.container = container;
     this.onTelemetryUpdate = onTelemetryUpdate;
     this.onPauseToggle = onPauseToggle;
     this.onError = onError;
     this.onLoaded = onLoaded;
     this.playerColor = playerColor;
+    this.isOwner = isOwner;
 
     this.isRunning = false;
     this.isPaused = false;
@@ -102,19 +109,30 @@ export class NitroEngine {
     this.fps = 60;
     this.lastFpsUpdate = performance.now();
     this.lastTelemetryUpdate = 0;
-    this.telemetryIntervalMs = 66; // 15 Hz throttle to decouple WebGL 60fps from React re-renders
+    this.telemetryIntervalMs = 66; // 15 Hz throttle
 
     // Fixed timestep physics accumulator (1/120s)
     this.accumulator = 0;
     this.FIXED_DT = 1 / 120;
 
-    // Adaptive Quality Tracking (Phase 4)
+    // Adaptive Quality Tracking
     this.lowFpsDuration = 0;
     this.highFpsDuration = 0;
-    this.currentQualityTier = 'high'; // 'high' | 'low'
+    this.currentQualityTier = 'high';
     this.renderTarget = null;
 
-    // Phase 3 Race State Machine
+    // Camera Mode: 'chase' (Default), 'hood', 'bumper'
+    this.cameraMode = 'chase';
+
+    // View Mode for Party Multiplayer: 'shared' (Default) | 'split' | 'vertical' | 'horizontal'
+    this.viewMode = 'shared';
+    this.isMultiplayer = false;
+
+    // Remote snapshot interpolation buffer (for non-owner / online client mode)
+    this.remoteSnapshot = null;
+    this.lastSnapshotTime = 0;
+
+    // Race State Machine
     this.TOTAL_LAPS = 3;
     this.raceState = 'COUNTDOWN'; // 'COUNTDOWN' | 'RACING' | 'FINISHED'
     this.countdownTimer = 3.5;
@@ -122,9 +140,6 @@ export class NitroEngine {
     this.currentLap = 1;
     this.currentLapTime = 0;
     this.bestLapTime = null;
-    this.playerCumulativeProgress = 0;
-    this.playerCheckpoints = [false, false, false];
-    this.prevPlayerT = 0;
 
     this.init();
   }
@@ -141,16 +156,25 @@ export class NitroEngine {
       const width = this.container.clientWidth || window.innerWidth;
       const height = this.container.clientHeight || window.innerHeight;
 
-      // 2. Initialize Three.js Scene with Seamless Daytime Sky Dome & Atmospheric Fog
+      // 2. Initialize Three.js Scene with Daytime Sky Dome & Atmospheric Fog
       this.scene = new THREE.Scene();
-      this.scene.background = new THREE.Color(0xcce6fd); // Matches base of sky dome gradient
-      this.scene.fog = new THREE.Fog(0xcce6fd, 140, 720); // Seamless linear fog blending into sky horizon
+      this.scene.background = new THREE.Color(0xcce6fd);
+      this.scene.fog = new THREE.Fog(0xcce6fd, 140, 720);
 
-      // 3. Perspective Cameras (Camera 1 for Player 1 / Solo, Camera 2 for Player 2 Split Screen)
-      this.camera = new THREE.PerspectiveCamera(64, width / height, 0.2, 850);
-      this.camera1 = this.camera;
-      this.camera2 = new THREE.PerspectiveCamera(64, width / height, 0.2, 850);
-      this.cameras = [this.camera1, this.camera2];
+      // 3. Perspective Cameras for up to 4 players
+      this.cameras = [];
+      this.followCameras = [];
+      for (let i = 0; i < 4; i++) {
+        const cam = new THREE.PerspectiveCamera(64, width / height, 0.2, 850);
+        this.cameras.push(cam);
+        this.followCameras.push(new FollowCamera(cam, this.cameraMode));
+      }
+      this.camera = this.cameras[0];
+      this.camera1 = this.cameras[0];
+      this.camera2 = this.cameras[1];
+      this.followCamera = this.followCameras[0];
+      this.followCamera1 = this.followCameras[0];
+      this.followCamera2 = this.followCameras[1];
 
       // 4. WebGLRenderer with Antialiasing, PCF Soft Shadows, and ACES Filmic Tone Mapping
       this.renderer = new THREE.WebGLRenderer({
@@ -199,7 +223,7 @@ export class NitroEngine {
 
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.20,
+        0.18,
         0.35,
         1.25
       );
@@ -221,6 +245,7 @@ export class NitroEngine {
         this.skidmarkSystem,
         this.onLoaded
       );
+
       this.vehicles = [
         {
           id: 'default',
@@ -253,15 +278,7 @@ export class NitroEngine {
         this.rival.model.root.add(this.rivalNameTag);
       }
 
-      this.followCamera1 = new FollowCamera(this.camera1);
-      this.followCamera2 = new FollowCamera(this.camera2);
-      this.followCameras = [this.followCamera1, this.followCamera2];
-      this.followCamera = this.followCamera1; // backward-compat
-
       this.inputController = new InputController(this.onPauseToggle);
-
-      this.viewMode = 'shared'; // Default to Single Shared Full Screen arcade view
-      this.isMultiplayer = false;
 
       // Position vehicles at start of canyon track on staggered grid
       this.resetVehicle(true);
@@ -300,22 +317,26 @@ export class NitroEngine {
     const height = this.container.clientHeight;
     if (width === 0 || height === 0) return;
 
-    if (this.camera1) {
-      this.camera1.aspect = width / height;
-      this.camera1.updateProjectionMatrix();
-    }
-    if (this.camera2) {
-      this.camera2.aspect = width / height;
-      this.camera2.updateProjectionMatrix();
-    }
+    this.cameras.forEach((cam) => {
+      cam.aspect = width / height;
+      cam.updateProjectionMatrix();
+    });
+
     this.renderer.setSize(width, height);
     if (this.composer) {
       this.composer.setSize(width, height);
     }
   }
 
+  setCameraMode(mode) {
+    if (mode === 'chase' || mode === 'hood' || mode === 'bumper') {
+      this.cameraMode = mode;
+      this.followCameras.forEach((fc) => fc.setMode(mode));
+    }
+  }
+
   setViewMode(mode) {
-    if (mode === 'vertical' || mode === 'horizontal' || mode === 'shared') {
+    if (mode === 'vertical' || mode === 'horizontal' || mode === 'shared' || mode === 'split') {
       this.viewMode = mode;
       this.handleResize();
     }
@@ -347,7 +368,7 @@ export class NitroEngine {
     }
   }
 
-  // Phase 5: Dynamic Player Roster Synchronization (up to 4 player cars)
+  // Dynamic Player Roster Synchronization (up to 4 player cars)
   syncPlayers(players = []) {
     const list =
       Array.isArray(players) && players.length > 0
@@ -383,27 +404,17 @@ export class NitroEngine {
       }
     }
 
-
-    // Grow vehicles list if more phones joined
+    // Grow vehicles list if more players joined
     while (this.vehicles.length < list.length) {
       const idx = this.vehicles.length;
       const p = list[idx];
-      const pColor = p.color || (idx === 1 ? '#00F0FF' : '#3b82f6');
+      const pColor = p.color || (idx === 1 ? '#00F0FF' : idx === 2 ? '#ff3366' : '#ffd700');
       const newV = new Vehicle(
         this.scene,
         pColor,
         this.particleSystem,
         this.skidmarkSystem
       );
-
-      // Ensure camera & followCamera exist for player 2+
-      if (!this.cameras[idx]) {
-        const width = this.container?.clientWidth || window.innerWidth || 800;
-        const height = this.container?.clientHeight || window.innerHeight || 600;
-        const cam = new THREE.PerspectiveCamera(64, width / height, 0.2, 850);
-        this.cameras.push(cam);
-        this.followCameras.push(new FollowCamera(cam));
-      }
 
       const nameTag = createArcadePlayerMarker(p.name || `P${idx + 1}`, p.avatar || '🏎️', pColor, p.playerIndex || (idx + 1));
       if (nameTag) newV.model.root.add(nameTag);
@@ -454,7 +465,6 @@ export class NitroEngine {
           entry.vehicle.setColor(p.color);
         }
 
-        // Recreate arcade marker to reflect updated name/color/avatar
         if (entry.nameTag) {
           entry.vehicle.model.root.remove(entry.nameTag);
           if (entry.nameTag.material) entry.nameTag.material.dispose();
@@ -481,6 +491,56 @@ export class NitroEngine {
       speedKmh: entry.vehicle.getSpeedKmh(),
       nitro: Math.round(entry.vehicle.nitro),
     };
+  }
+
+  // Authoritative Race Snapshot for Online Multiplayer Broadcast (Mode B)
+  getAuthoritativeSnapshot() {
+    return {
+      timestamp: Date.now(),
+      raceState: this.raceState,
+      countdownTimer: this.countdownTimer,
+      raceTimer: this.raceTimer,
+      vehicles: this.vehicles.map((e) => ({
+        id: e.id,
+        playerIndex: e.playerIndex,
+        x: e.vehicle.position.x,
+        y: e.vehicle.position.y,
+        z: e.vehicle.position.z,
+        heading: e.vehicle.heading,
+        speed: e.vehicle.speed,
+        steeringAngle: e.vehicle.steeringAngle,
+        isDrifting: e.vehicle.isDrifting,
+        lateralVelocity: e.vehicle.lateralVelocity,
+        nitro: e.vehicle.nitro,
+        isNitroActive: e.vehicle.isNitroActive,
+        lap: e.lap,
+        cumulativeProgress: e.cumulativeProgress,
+        racePosition: e.racePosition,
+      })),
+      rival: this.rival
+        ? {
+            x: this.rival.position.x,
+            y: this.rival.position.y,
+            z: this.rival.position.z,
+            heading: this.rival.heading,
+            speed: this.rival.speed,
+            isDrifting: this.rival.isDrifting,
+            lap: this.rival.lap,
+            cumulativeProgress: this.rival.cumulativeProgress,
+          }
+        : null,
+    };
+  }
+
+  // Applies remote snapshot on non-owner displays and online clients
+  applyRemoteSnapshot(snapshot) {
+    if (!snapshot) return;
+    this.remoteSnapshot = snapshot;
+    this.lastSnapshotTime = performance.now();
+
+    if (snapshot.raceState) this.raceState = snapshot.raceState;
+    if (snapshot.countdownTimer !== undefined) this.countdownTimer = snapshot.countdownTimer;
+    if (snapshot.raceTimer !== undefined) this.raceTimer = snapshot.raceTimer;
   }
 
   _resolveCarCollision(v1, v2) {
@@ -541,9 +601,6 @@ export class NitroEngine {
           entry.prevT = 0;
           entry.racePosition = idx + 1;
         });
-      } else {
-        const spawnPos = startPt.clone().addScaledVector(binormal, -2.0);
-        this.vehicle.reset(spawnPos.x, spawnPos.z, heading, spawnPos.y);
       }
 
       if (this.rival) {
@@ -562,13 +619,9 @@ export class NitroEngine {
         this.inputController.resetMobileInputs();
       }
 
-      if (this.followCameras) {
-        this.followCameras.forEach((fc) => fc.reset());
-      } else if (this.followCamera) {
-        this.followCamera.reset();
-      }
+      this.followCameras.forEach((fc) => fc.reset());
     } else {
-      // Place primary car at the nearest road point with the track tangent heading
+      // Place primary car at the nearest road point
       const tInfo = this.track.getTrackTelemetry(this.vehicle.position, this.vehicle.trackCache);
       if (tInfo && tInfo.trackPoint && tInfo.tangent) {
         const tangentHeading = Math.atan2(tInfo.tangent.x, tInfo.tangent.z);
@@ -578,11 +631,7 @@ export class NitroEngine {
           tangentHeading,
           tInfo.trackPoint.y + 0.1
         );
-        if (this.followCameras) {
-          this.followCameras.forEach((fc) => fc.reset());
-        } else if (this.followCamera) {
-          this.followCamera.reset();
-        }
+        this.followCameras.forEach((fc) => fc.reset());
       }
     }
     this._sharedCamPos = null;
@@ -596,9 +645,6 @@ export class NitroEngine {
     this.currentLap = 1;
     this.currentLapTime = 0;
     this.bestLapTime = null;
-    this.playerCumulativeProgress = 0;
-    this.playerCheckpoints = [false, false, false];
-    this.prevPlayerT = 0;
     if (this.inputController) {
       this.inputController.resetMobileInputs();
     }
@@ -615,13 +661,13 @@ export class NitroEngine {
     if (validVehicles.length === 0) return;
 
     if (validVehicles.length === 1) {
-      if (this.followCamera1) {
-        this.followCamera1.update(validVehicles[0], dt);
+      if (this.followCameras[0]) {
+        this.followCameras[0].update(validVehicles[0], dt);
       }
       return;
     }
 
-    // Midpoint & bounding box of all active racing cars
+    // Centroid & bounding box of all active racing cars
     const center = new THREE.Vector3();
     let minX = Infinity, maxX = -Infinity;
     let minZ = Infinity, maxZ = -Infinity;
@@ -649,9 +695,9 @@ export class NitroEngine {
     const forwardX = Math.sin(packHeading);
     const forwardZ = Math.cos(packHeading);
 
-    // Dynamic distance & height based on pack spread (Circuit Superstars / NFS party style)
-    const targetDist = THREE.MathUtils.clamp(9.5 + spread * 0.85, 9.5, 26.0);
-    const targetHeight = THREE.MathUtils.clamp(4.2 + spread * 0.5, 4.2, 16.0);
+    // Clamped framing so cars remain clear and visible without zooming into outer space
+    const targetDist = THREE.MathUtils.clamp(9.0 + spread * 0.85, 9.0, 24.0);
+    const targetHeight = THREE.MathUtils.clamp(4.0 + spread * 0.45, 4.0, 14.0);
 
     const desiredPos = new THREE.Vector3(
       center.x - forwardX * targetDist,
@@ -660,16 +706,16 @@ export class NitroEngine {
     );
 
     const lookTarget = new THREE.Vector3(
-      center.x + forwardX * 4.0,
-      center.y + 0.9,
-      center.z + forwardZ * 4.0
+      center.x + forwardX * 3.8,
+      center.y + 0.85,
+      center.z + forwardZ * 3.8
     );
 
     if (!this._sharedCamPos) {
       this._sharedCamPos = desiredPos.clone();
       this._sharedCamTarget = lookTarget.clone();
     } else {
-      const smoothRate = Math.min(1.0, 5.5 * dt);
+      const smoothRate = Math.min(1.0, 6.0 * dt);
       this._sharedCamPos.lerp(desiredPos, smoothRate);
       this._sharedCamTarget.lerp(lookTarget, smoothRate);
     }
@@ -689,14 +735,13 @@ export class NitroEngine {
     this.lastTime = currentTime;
     const dt = Math.min(0.1, Math.max(0.0001, rawDt));
 
-    // Performance FPS Counter & Phase 4 Adaptive Quality
+    // Performance FPS Counter & Adaptive Quality
     this.frameCount++;
     if (currentTime - this.lastFpsUpdate >= 500) {
       this.fps = Math.round((this.frameCount * 1000) / (currentTime - this.lastFpsUpdate));
       this.frameCount = 0;
       this.lastFpsUpdate = currentTime;
 
-      // Adaptive Quality Controller
       if (this.fps < 45) {
         this.lowFpsDuration += 0.5;
         this.highFpsDuration = 0;
@@ -711,7 +756,7 @@ export class NitroEngine {
             this.composer.setSize(w, h);
           }
           if (this.renderTarget) {
-            this.renderTarget.samples = 1; // Drop 4x MSAA on low-end hardware
+            this.renderTarget.samples = 1;
           }
         }
       } else if (this.fps >= 55) {
@@ -729,134 +774,166 @@ export class NitroEngine {
             this.composer.setSize(w, h);
           }
           if (this.renderTarget) {
-            this.renderTarget.samples = 4; // Restore 4x MSAA when stable
+            this.renderTarget.samples = 4;
           }
         }
       }
     }
 
-    // Phase 3 Race State & Timer Advancement
+    // Race State & Simulation Updates
     if (!this.isPaused) {
-      if (this.raceState === 'COUNTDOWN') {
-        this.countdownTimer -= dt;
-        if (this.countdownTimer <= 0.5) {
-          this.raceState = 'RACING';
-        }
-      } else if (this.raceState === 'RACING') {
-        if (this.countdownTimer > -2.0) {
+      if (this.isOwner) {
+        // Authoritative simulation host
+        if (this.raceState === 'COUNTDOWN') {
           this.countdownTimer -= dt;
-        }
-        this.raceTimer += dt;
-        this.currentLapTime += dt;
-      } else if (this.raceState === 'FINISHED') {
-        // Smoothly roll to a stop when race is finished
-        if (this.vehicle && this.vehicle.speed > 0) {
-          this.vehicle.speed = Math.max(0, this.vehicle.speed - 12.0 * dt);
-        }
-      }
-
-      // Input locking during countdown or after finish
-      const isInputLocked = this.raceState === 'COUNTDOWN' || this.raceState === 'FINISHED';
-
-      // Fixed timestep accumulator update (dt added each render frame)
-      this.accumulator = Math.min(this.accumulator + dt, 0.1);
-
-      // Step each player car with its isolated inputs (Phase 5)
-      while (this.accumulator >= this.FIXED_DT) {
-        const isSolo = this.vehicles.length === 1;
-        for (let i = 0; i < this.vehicles.length; i++) {
-          const entry = this.vehicles[i];
-          if (this.raceState === 'COUNTDOWN') {
-            // Strictly lock car in place on the starting grid during 3-2-1 countdown (prevents reverse creep)
-            entry.vehicle.speed = 0;
-            entry.vehicle.currentThrottle = 0;
-            entry.vehicle.lateralVelocity = 0;
-            entry.vehicle.isDrifting = false;
+          if (this.countdownTimer <= 0.5) {
+            this.raceState = 'RACING';
           }
+        } else if (this.raceState === 'RACING') {
+          if (this.countdownTimer > -2.0) {
+            this.countdownTimer -= dt;
+          }
+          this.raceTimer += dt;
+          this.currentLapTime += dt;
+        } else if (this.raceState === 'FINISHED') {
+          if (this.vehicle && this.vehicle.speed > 0) {
+            this.vehicle.speed = Math.max(0, this.vehicle.speed - 12.0 * dt);
+          }
+        }
 
-          // Strict per-player input isolation
-          const rawInput = this.inputController.getInput(entry.id, entry.playerIndex, isSolo && entry.index === 0);
-          const input = isInputLocked
-            ? { throttle: 0, brake: 0, steer: 0, nitro: false, drift: false }
-            : rawInput;
+        const isInputLocked = this.raceState === 'COUNTDOWN' || this.raceState === 'FINISHED';
+        this.accumulator = Math.min(this.accumulator + dt, 0.1);
 
-          entry.vehicle.update(this.FIXED_DT, input, this.track);
+        while (this.accumulator >= this.FIXED_DT) {
+          const isSolo = this.vehicles.length === 1;
+          for (let i = 0; i < this.vehicles.length; i++) {
+            const entry = this.vehicles[i];
+            if (this.raceState === 'COUNTDOWN') {
+              entry.vehicle.speed = 0;
+              entry.vehicle.currentThrottle = 0;
+              entry.vehicle.lateralVelocity = 0;
+              entry.vehicle.isDrifting = false;
+            }
 
-          // Track checkpoints and laps per player vehicle using isolated vehicle trackCache
-          if (this.track && this.track.curve) {
-            const pInfo = this.track.getTrackTelemetry(entry.vehicle.position, entry.vehicle.trackCache);
-            if (pInfo) {
-              if (pInfo.t >= 0.20 && pInfo.t < 0.40) entry.checkpoints[0] = true;
-              if (pInfo.t >= 0.45 && pInfo.t < 0.65) entry.checkpoints[1] = true;
-              if (pInfo.t >= 0.70 && pInfo.t < 0.90) entry.checkpoints[2] = true;
+            const rawInput = this.inputController.getInput(entry.id, entry.playerIndex, isSolo && entry.index === 0);
+            const input = isInputLocked
+              ? { throttle: 0, brake: 0, steer: rawInput.steer, nitro: false, drift: false }
+              : rawInput;
 
-              if (entry.prevT > 0.85 && pInfo.t < 0.15) {
-                if (entry.checkpoints[0] && entry.checkpoints[1] && entry.checkpoints[2]) {
-                  if (entry.bestLapTime === null || entry.currentLapTime < entry.bestLapTime) {
-                    entry.bestLapTime = entry.currentLapTime;
-                  }
-                  entry.currentLapTime = 0;
-                  entry.lap++;
-                  entry.checkpoints = [false, false, false];
+            entry.vehicle.update(this.FIXED_DT, input, this.track);
 
-                  if (entry.lap > this.TOTAL_LAPS) {
-                    this.raceState = 'FINISHED';
+            if (this.track && this.track.curve) {
+              const pInfo = this.track.getTrackTelemetry(entry.vehicle.position, entry.vehicle.trackCache);
+              if (pInfo) {
+                if (pInfo.t >= 0.20 && pInfo.t < 0.40) entry.checkpoints[0] = true;
+                if (pInfo.t >= 0.45 && pInfo.t < 0.65) entry.checkpoints[1] = true;
+                if (pInfo.t >= 0.70 && pInfo.t < 0.90) entry.checkpoints[2] = true;
+
+                if (entry.prevT > 0.85 && pInfo.t < 0.15) {
+                  if (entry.checkpoints[0] && entry.checkpoints[1] && entry.checkpoints[2]) {
+                    if (entry.bestLapTime === null || entry.currentLapTime < entry.bestLapTime) {
+                      entry.bestLapTime = entry.currentLapTime;
+                    }
+                    entry.currentLapTime = 0;
+                    entry.lap++;
+                    entry.checkpoints = [false, false, false];
+
+                    if (entry.lap > this.TOTAL_LAPS) {
+                      this.raceState = 'FINISHED';
+                    }
                   }
                 }
+                entry.prevT = pInfo.t;
+                entry.cumulativeProgress = (Math.max(1, entry.lap) - 1) + pInfo.t;
               }
-              entry.prevT = pInfo.t;
-              entry.cumulativeProgress = (Math.max(1, entry.lap) - 1) + pInfo.t;
             }
           }
-        }
 
-        // Step AI Rival racer in Solo mode
-        if (!this.isMultiplayer && this.rival) {
-          if (this.raceState === 'COUNTDOWN') {
-            this.rival.speed = 0;
-          } else if (this.raceState === 'RACING') {
-            const playerProgress = this.vehicles[0]?.cumulativeProgress || 0;
-            this.rival.update(this.FIXED_DT, playerProgress);
+          if (!this.isMultiplayer && this.rival) {
+            if (this.raceState === 'COUNTDOWN') {
+              this.rival.speed = 0;
+            } else if (this.raceState === 'RACING') {
+              const playerProgress = this.vehicles[0]?.cumulativeProgress || 0;
+              this.rival.update(this.FIXED_DT, playerProgress);
 
-            if (this.rival.lap > this.TOTAL_LAPS && this.raceState !== 'FINISHED') {
-              this.raceState = 'FINISHED';
+              if (this.rival.lap > this.TOTAL_LAPS && this.raceState !== 'FINISHED') {
+                this.raceState = 'FINISHED';
+              }
+            } else if (this.raceState === 'FINISHED') {
+              this.rival.speed = Math.max(0, this.rival.speed - 12.0 * this.FIXED_DT);
             }
-          } else if (this.raceState === 'FINISHED') {
-            this.rival.speed = Math.max(0, this.rival.speed - 12.0 * this.FIXED_DT);
+
+            if (this.vehicles[0]?.vehicle) {
+              this._resolveCarCollision(this.vehicles[0].vehicle, this.rival);
+            }
           }
 
-          // Car-to-car collision resolution between solo player and AI rival
-          if (this.vehicles[0]?.vehicle) {
-            this._resolveCarCollision(this.vehicles[0].vehicle, this.rival);
+          // Relative rankings
+          if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
+            const pProg = this.vehicles[0].cumulativeProgress;
+            const rProg = this.rival.cumulativeProgress;
+            this.vehicles[0].racePosition = pProg >= rProg ? 1 : 2;
+          } else {
+            const sorted = [...this.vehicles].sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
+            sorted.forEach((e, rIdx) => {
+              e.racePosition = rIdx + 1;
+            });
           }
+
+          // Player vs Player collision resolution
+          for (let i = 0; i < this.vehicles.length; i++) {
+            const v1 = this.vehicles[i].vehicle;
+            for (let j = i + 1; j < this.vehicles.length; j++) {
+              this._resolveCarCollision(v1, this.vehicles[j].vehicle);
+            }
+          }
+
+          this.particleSystem.update(this.FIXED_DT);
+          this.skidmarkSystem.update(this.FIXED_DT);
+          this.accumulator -= this.FIXED_DT;
         }
+      } else {
+        // Non-owner / Online Participant: Smoothly interpolate towards remote authoritative snapshot
+        if (this.remoteSnapshot && this.remoteSnapshot.vehicles) {
+          const interpRate = Math.min(1.0, 16.0 * dt);
+          this.remoteSnapshot.vehicles.forEach((rv) => {
+            const localEntry = this.vehicles.find((e) => e.id === rv.id || e.playerIndex === rv.playerIndex);
+            if (localEntry && localEntry.vehicle) {
+              localEntry.vehicle.position.lerp(new THREE.Vector3(rv.x, rv.y, rv.z), interpRate);
+              // Angular heading interpolation
+              const diffHeading = Math.atan2(Math.sin(rv.heading - localEntry.vehicle.heading), Math.cos(rv.heading - localEntry.vehicle.heading));
+              localEntry.vehicle.heading += diffHeading * interpRate;
+              localEntry.vehicle.speed = rv.speed;
+              localEntry.vehicle.isNitroActive = rv.isNitroActive;
+              localEntry.vehicle.isDrifting = rv.isDrifting;
+              localEntry.vehicle.steeringAngle = rv.steeringAngle;
+              localEntry.lap = rv.lap;
+              localEntry.cumulativeProgress = rv.cumulativeProgress;
+              localEntry.racePosition = rv.racePosition;
 
-        // Relative player rankings based on cumulative progress
-        if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
-          const pProg = this.vehicles[0].cumulativeProgress;
-          const rProg = this.rival.cumulativeProgress;
-          this.vehicles[0].racePosition = pProg >= rProg ? 1 : 2;
-        } else {
-          const sorted = [...this.vehicles].sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
-          sorted.forEach((e, rIdx) => {
-            e.racePosition = rIdx + 1;
+              localEntry.vehicle.model.root.position.copy(localEntry.vehicle.position);
+              localEntry.vehicle.model.root.rotation.y = localEntry.vehicle.heading;
+              localEntry.vehicle.model.frontLeftPivot.rotation.y = localEntry.vehicle.steeringAngle;
+              localEntry.vehicle.model.frontRightPivot.rotation.y = localEntry.vehicle.steeringAngle;
+            }
           });
-        }
 
-        // Car-to-Car collisions between player vehicles
-        for (let i = 0; i < this.vehicles.length; i++) {
-          const v1 = this.vehicles[i].vehicle;
-          for (let j = i + 1; j < this.vehicles.length; j++) {
-            this._resolveCarCollision(v1, this.vehicles[j].vehicle);
+          if (this.remoteSnapshot.rival && this.rival) {
+            const rr = this.remoteSnapshot.rival;
+            this.rival.position.lerp(new THREE.Vector3(rr.x, rr.y, rr.z), interpRate);
+            const diffRival = Math.atan2(Math.sin(rr.heading - this.rival.heading), Math.cos(rr.heading - this.rival.heading));
+            this.rival.heading += diffRival * interpRate;
+            this.rival.speed = rr.speed;
+            this.rival.lap = rr.lap;
+            this.rival.cumulativeProgress = rr.cumulativeProgress;
+            this.rival.updateTransform(dt);
           }
         }
-
-        this.particleSystem.update(this.FIXED_DT);
-        this.skidmarkSystem.update(this.FIXED_DT);
-        this.accumulator -= this.FIXED_DT;
+        this.particleSystem.update(dt);
+        this.skidmarkSystem.update(dt);
       }
 
-      // Update follow cameras for active player viewports
+      // Camera Updates
       if (this.viewMode === 'shared' && this.isMultiplayer && this.vehicles.length >= 2) {
         this.updateSharedCamera(dt);
       } else {
@@ -867,7 +944,7 @@ export class NitroEngine {
         }
       }
 
-      // Focus directional sun shadow frustum on leader position
+      // Shadow frustum tracking
       let leaderEntry = this.vehicles[0];
       for (let i = 1; i < this.vehicles.length; i++) {
         if (this.vehicles[i].cumulativeProgress > leaderEntry.cumulativeProgress) {
@@ -879,56 +956,129 @@ export class NitroEngine {
       }
     }
 
-    // Render 3D Frame: Split Screen for 2+ Players or Single Full Screen
+    // Render 3D Frame: Dynamic Multi-Viewport Architecture for 1, 2, 3, or 4 Players
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
+    const numPlayers = Math.min(4, this.vehicles.length);
 
-    if (this.isMultiplayer && this.vehicles.length >= 2 && this.viewMode !== 'shared') {
+    const isSplitScreen =
+      this.isMultiplayer &&
+      numPlayers >= 2 &&
+      (this.viewMode === 'split' || this.viewMode === 'vertical' || this.viewMode === 'horizontal');
+
+    if (isSplitScreen) {
       this.renderer.setScissorTest(true);
 
-      if (this.viewMode === 'horizontal') {
-        // Horizontal split: Top (Player 1) and Bottom (Player 2)
-        const halfH = Math.floor(height / 2);
+      if (numPlayers === 2) {
+        if (this.viewMode === 'horizontal') {
+          // Horizontal Split: Top (P1) and Bottom (P2)
+          const halfH = Math.floor(height / 2);
 
-        // Bottom Viewport (Player 2) - WebGL Y is from bottom
-        this.renderer.setViewport(0, 0, width, halfH);
-        this.renderer.setScissor(0, 0, width, halfH);
+          // Bottom Viewport (P2)
+          this.renderer.setViewport(0, 0, width, halfH);
+          this.renderer.setScissor(0, 0, width, halfH);
+          const cam2 = this.cameras[1];
+          cam2.aspect = width / halfH;
+          cam2.updateProjectionMatrix();
+          this.renderer.render(this.scene, cam2);
+
+          // Top Viewport (P1)
+          this.renderer.setViewport(0, halfH, width, height - halfH);
+          this.renderer.setScissor(0, halfH, width, height - halfH);
+          const cam1 = this.cameras[0];
+          cam1.aspect = width / (height - halfH);
+          cam1.updateProjectionMatrix();
+          this.renderer.render(this.scene, cam1);
+        } else {
+          // Vertical Split: Left (P1) and Right (P2)
+          const halfW = Math.floor(width / 2);
+
+          // Left Viewport (P1)
+          this.renderer.setViewport(0, 0, halfW, height);
+          this.renderer.setScissor(0, 0, halfW, height);
+          const cam1 = this.cameras[0];
+          cam1.aspect = halfW / height;
+          cam1.updateProjectionMatrix();
+          this.renderer.render(this.scene, cam1);
+
+          // Right Viewport (P2)
+          this.renderer.setViewport(halfW, 0, width - halfW, height);
+          this.renderer.setScissor(halfW, 0, width - halfW, height);
+          const cam2 = this.cameras[1];
+          cam2.aspect = (width - halfW) / height;
+          cam2.updateProjectionMatrix();
+          this.renderer.render(this.scene, cam2);
+        }
+      } else if (numPlayers === 3) {
+        // 3-Player Dynamic Layout: Top Full Width (P1), Bottom-Left (P2), Bottom-Right (P3)
+        const halfH = Math.floor(height / 2);
+        const halfW = Math.floor(width / 2);
+
+        // Bottom Left (P2)
+        this.renderer.setViewport(0, 0, halfW, halfH);
+        this.renderer.setScissor(0, 0, halfW, halfH);
         const cam2 = this.cameras[1];
-        cam2.aspect = width / halfH;
+        cam2.aspect = halfW / halfH;
         cam2.updateProjectionMatrix();
         this.renderer.render(this.scene, cam2);
 
-        // Top Viewport (Player 1)
+        // Bottom Right (P3)
+        this.renderer.setViewport(halfW, 0, width - halfW, halfH);
+        this.renderer.setScissor(halfW, 0, width - halfW, halfH);
+        const cam3 = this.cameras[2];
+        cam3.aspect = (width - halfW) / halfH;
+        cam3.updateProjectionMatrix();
+        this.renderer.render(this.scene, cam3);
+
+        // Top Full Width (P1)
         this.renderer.setViewport(0, halfH, width, height - halfH);
         this.renderer.setScissor(0, halfH, width, height - halfH);
         const cam1 = this.cameras[0];
         cam1.aspect = width / (height - halfH);
         cam1.updateProjectionMatrix();
         this.renderer.render(this.scene, cam1);
-      } else {
-        // Vertical split: Left (Player 1) and Right (Player 2)
+      } else if (numPlayers === 4) {
+        // 4-Player 2x2 Grid Layout: Top-Left (P1), Top-Right (P2), Bottom-Left (P3), Bottom-Right (P4)
         const halfW = Math.floor(width / 2);
+        const halfH = Math.floor(height / 2);
 
-        // Left Viewport (Player 1)
-        this.renderer.setViewport(0, 0, halfW, height);
-        this.renderer.setScissor(0, 0, halfW, height);
+        // Bottom-Left (P3)
+        this.renderer.setViewport(0, 0, halfW, halfH);
+        this.renderer.setScissor(0, 0, halfW, halfH);
+        const cam3 = this.cameras[2];
+        cam3.aspect = halfW / halfH;
+        cam3.updateProjectionMatrix();
+        this.renderer.render(this.scene, cam3);
+
+        // Bottom-Right (P4)
+        this.renderer.setViewport(halfW, 0, width - halfW, halfH);
+        this.renderer.setScissor(halfW, 0, width - halfW, halfH);
+        const cam4 = this.cameras[3];
+        cam4.aspect = (width - halfW) / halfH;
+        cam4.updateProjectionMatrix();
+        this.renderer.render(this.scene, cam4);
+
+        // Top-Left (P1)
+        this.renderer.setViewport(0, halfH, halfW, height - halfH);
+        this.renderer.setScissor(0, halfH, halfW, height - halfH);
         const cam1 = this.cameras[0];
-        cam1.aspect = halfW / height;
+        cam1.aspect = halfW / (height - halfH);
         cam1.updateProjectionMatrix();
         this.renderer.render(this.scene, cam1);
 
-        // Right Viewport (Player 2)
-        this.renderer.setViewport(halfW, 0, width - halfW, height);
-        this.renderer.setScissor(halfW, 0, width - halfW, height);
+        // Top-Right (P2)
+        this.renderer.setViewport(halfW, halfH, width - halfW, height - halfH);
+        this.renderer.setScissor(halfW, halfH, width - halfW, height - halfH);
         const cam2 = this.cameras[1];
-        cam2.aspect = (width - halfW) / height;
+        cam2.aspect = (width - halfW) / (height - halfH);
         cam2.updateProjectionMatrix();
         this.renderer.render(this.scene, cam2);
       }
 
       this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, width, height);
     } else {
-      // Single Screen (Solo or Shared Chase Mode)
+      // Single Screen (Solo or Shared Chase Mode in Party Mode)
       this.renderer.setViewport(0, 0, width, height);
       this.renderer.setScissorTest(false);
       const activeCam = this.cameras[0];
@@ -941,7 +1091,7 @@ export class NitroEngine {
       }
     }
 
-    // Throttled Telemetry Update callback for React HUD (15 Hz)
+    // Telemetry Callback for HUD (15 Hz)
     if (
       typeof this.onTelemetryUpdate === 'function' &&
       currentTime - this.lastTelemetryUpdate >= this.telemetryIntervalMs
@@ -949,14 +1099,12 @@ export class NitroEngine {
       this.lastTelemetryUpdate = currentTime;
       const renderInfo = this.renderer.info.render;
 
-      // Countdown visual state
       let countdownText = null;
       if (this.countdownTimer > 2.5) countdownText = '3';
       else if (this.countdownTimer > 1.5) countdownText = '2';
       else if (this.countdownTimer > 0.5) countdownText = '1';
       else if (this.countdownTimer > -0.8) countdownText = 'GO!';
 
-      // Helper to format mm:ss.SS
       const formatTime = (seconds) => {
         if (seconds === null || seconds === undefined || isNaN(seconds)) return '--:--.--';
         const m = Math.floor(seconds / 60);
@@ -965,7 +1113,6 @@ export class NitroEngine {
         return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
       };
 
-      // Per-player rich telemetry array
       const playersTelem = this.vehicles.map((e) => {
         const driftInfo = e.vehicle.getDriftTelemetry();
         const pInfo = this.track && this.track.curve ? this.track.getTrackTelemetry(e.vehicle.position, e.vehicle.trackCache) : null;
@@ -987,6 +1134,8 @@ export class NitroEngine {
           trackProgress: Math.round((pInfo?.t || 0) * 100),
           bestLapTime: e.bestLapTime,
           bestLapTimeFormatted: formatTime(e.bestLapTime),
+          steerAngle: e.vehicle.steeringAngle || 0,
+          steerInput: this.inputController ? (this.inputController.getInput(e.id, e.playerIndex).steer || 0) : 0,
           minimapCoord: this.track ? this.track.getMinimapCoord(e.vehicle.position) : { x: 80, y: 80 },
         };
       });
@@ -995,7 +1144,6 @@ export class NitroEngine {
       const p1Drift = p1 ? p1.vehicle.getDriftTelemetry() : { isDrifting: false, driftScore: 0, driftMultiplier: 1.0, driftComboActive: false };
       const p1Info = this.track && this.track.curve && p1 ? this.track.getTrackTelemetry(p1.vehicle.position, p1.vehicle.trackCache) : null;
 
-      // In solo mode, include AI Rival in telemetry list for HUD radar and leaderboard
       if (!this.isMultiplayer && this.rival && p1) {
         const rivalRank = p1.racePosition === 1 ? 2 : 1;
         playersTelem.push({
@@ -1021,44 +1169,37 @@ export class NitroEngine {
       }
 
       this.onTelemetryUpdate({
-        speedKmh: p1.vehicle.getSpeedKmh(),
-        nitro: Math.round(p1.vehicle.nitro),
-        isNitroActive: p1.vehicle.isNitroActive,
+        speedKmh: p1 ? p1.vehicle.getSpeedKmh() : 0,
+        nitro: p1 ? Math.round(p1.vehicle.nitro) : 100,
+        isNitroActive: p1 ? p1.vehicle.isNitroActive : false,
         fps: this.fps,
         drawCalls: renderInfo.calls,
         triangles: renderInfo.triangles,
-        isReversing: p1.vehicle.speed < -0.5,
-        // Drift Metrics
+        isReversing: p1 ? p1.vehicle.speed < -0.5 : false,
         isDrifting: p1Drift.isDrifting,
         driftScore: p1Drift.driftScore,
         driftMultiplier: p1Drift.driftMultiplier,
         driftComboActive: p1Drift.driftComboActive,
-        // Phase 3 Race Metrics
         raceState: this.raceState,
         countdown: countdownText,
         raceTime: this.raceTimer,
         raceTimeFormatted: formatTime(this.raceTimer),
-        bestLapTime: p1.bestLapTime,
-        bestLapTimeFormatted: formatTime(p1.bestLapTime),
-        lap: Math.min(this.TOTAL_LAPS, p1.lap),
+        bestLapTime: p1 ? p1.bestLapTime : null,
+        bestLapTimeFormatted: formatTime(p1 ? p1.bestLapTime : null),
+        lap: p1 ? Math.min(this.TOTAL_LAPS, p1.lap) : 1,
         totalLaps: this.TOTAL_LAPS,
         racePosition: p1 ? p1.racePosition : 1,
         trackProgress: Math.round((p1Info?.t || 0) * 100),
+        steerAngle: p1 ? p1.vehicle.steeringAngle : 0,
+        steerInput: p1 && this.inputController ? this.inputController.getInput(p1.id, p1.playerIndex, true).steer : 0,
         isMultiplayer: this.isMultiplayer,
         viewMode: this.viewMode,
+        cameraMode: this.cameraMode,
         playersTelemetry: playersTelem,
         minimap: {
           points: this.track ? this.track.getMinimapPoints() : [],
           player: this.track && p1 ? this.track.getMinimapCoord(p1.vehicle.position) : { x: 80, y: 80 },
-          rival: this.track && this.rival ? this.track.getMinimapCoord(this.rival.position) : null,
-          players: playersTelem.map((p) => ({
-            id: p.id,
-            name: p.name,
-            avatar: p.avatar,
-            color: p.color,
-            x: p.minimapCoord?.x || 80,
-            y: p.minimapCoord?.y || 80,
-          })),
+          playerAngle: p1 ? p1.vehicle.heading : 0,
         },
       });
     }
@@ -1074,102 +1215,66 @@ export class NitroEngine {
 
   dispose() {
     this.stop();
-
     window.removeEventListener('resize', this.handleResize);
+
+    if (this.renderer?.domElement) {
+      this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    }
 
     if (this.inputController) {
       this.inputController.dispose();
       this.inputController = null;
     }
 
-    if (this.track) {
-      this.track.dispose();
-      this.track = null;
-    }
-
-    if (this.particleSystem) {
-      this.particleSystem.dispose();
-      this.particleSystem = null;
-    }
-
-    if (this.skidmarkSystem) {
-      this.skidmarkSystem.dispose();
-      this.skidmarkSystem = null;
-    }
-
     if (this.vehicles) {
-      this.vehicles.forEach((entry) => {
-        if (entry.vehicle && entry.vehicle !== this.vehicle) {
-          entry.vehicle.dispose();
+      this.vehicles.forEach((e) => {
+        if (e.nameTag && e.vehicle?.model?.root) {
+          e.vehicle.model.root.remove(e.nameTag);
+          if (e.nameTag.material) e.nameTag.material.dispose();
         }
+        if (e.vehicle) e.vehicle.dispose();
       });
       this.vehicles = [];
     }
 
-    if (this.vehicle) {
-      this.vehicle.dispose();
-      this.vehicle = null;
-    }
-
     if (this.rival) {
-      if (this.rivalNameTag) {
+      if (this.rivalNameTag && this.rival.model?.root) {
         this.rival.model.root.remove(this.rivalNameTag);
         if (this.rivalNameTag.material) this.rivalNameTag.material.dispose();
-        this.rivalNameTag = null;
       }
       this.rival.dispose();
       this.rival = null;
     }
 
+    if (this.track && typeof this.track.dispose === 'function') {
+      this.track.dispose();
+    }
 
-    if (this.environmentTexture) {
-      this.environmentTexture.dispose();
-      this.environmentTexture = null;
+    if (this.particleSystem && typeof this.particleSystem.dispose === 'function') {
+      this.particleSystem.dispose();
+    }
+
+    if (this.skidmarkSystem && typeof this.skidmarkSystem.dispose === 'function') {
+      this.skidmarkSystem.dispose();
     }
 
     if (this.composer) {
       this.composer.dispose();
-      this.composer = null;
     }
 
     if (this.renderTarget) {
       this.renderTarget.dispose();
-      this.renderTarget = null;
     }
 
-    // Traverse scene and dispose any remaining geometries, textures, and materials
-    if (this.scene) {
-      this.scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          if (Array.isArray(obj.material)) {
-            obj.material.forEach((m) => m && m.dispose && m.dispose());
-          } else if (obj.material.dispose) {
-            obj.material.dispose();
-          }
-        }
-      });
-      this.scene.clear();
-      this.scene = null;
+    if (this.environmentTexture) {
+      this.environmentTexture.dispose();
     }
 
     if (this.renderer) {
-      if (typeof this.renderer.forceContextLoss === 'function') {
-        this.renderer.forceContextLoss();
-      }
-      if (this.renderer.domElement) {
-        this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
-        if (this.renderer.domElement.parentNode) {
-          this.renderer.domElement.parentNode.removeChild(this.renderer.domElement);
-        }
-      }
       this.renderer.dispose();
-      this.renderer = null;
+      if (this.renderer.domElement && this.renderer.domElement.parentNode) {
+        this.renderer.domElement.parentNode.removeChild(this.renderer.domElement);
+      }
     }
-
-    this.camera = null;
-    this.camera1 = null;
-    this.camera2 = null;
-    this.cameras = [];
   }
 }

@@ -360,7 +360,7 @@ export default function HostScreen() {
           const Component = game.HostComponent;
           return (
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', position: 'relative' }}>
-              {!isOwner && activeGame !== 'pong' && (
+              {!isOwner && activeGame !== 'pong' && activeGame !== 'nitro' && (
                 <div
                   style={{
                     background: 'rgba(255, 180, 0, 0.12)',
@@ -373,7 +373,7 @@ export default function HostScreen() {
                     letterSpacing: 0.5,
                   }}
                 >
-                  ⚡ Multi-screen synchronized physics is active for Pong Arena. {game.name} is currently running primarily on the main host screen.
+                  ⚡ Multi-screen synchronized state is active for Pong Arena and Nitro Racing. {game.name} is currently running primarily on the main host screen.
                 </div>
               )}
               <Component players={players} socket={socket} onBackToLobby={handleBackToLobby} onGameWin={handleGameWin} isOwner={isOwner} />

@@ -554,8 +554,8 @@ io.on('connection', (socket) => {
   // Low latency controller input forwarder with strict rate limiting & bounds validation
   socket.on('controller:input', (inputData) => {
     const inputType = inputData?.type;
-    // Apply rate limiting specifically to continuous joystick streams (60/s); discrete button events use separate bucket
-    if (inputType === 'JOYSTICK') {
+    // Apply rate limiting specifically to continuous joystick/tilt streams (60/s); discrete button events use separate bucket
+    if (inputType === 'JOYSTICK' || inputType === 'TILT_STEER' || inputType === 'STEER') {
       if (isRateLimited(socket.id + ':joy', 60)) return;
     } else if (isRateLimited(socket.id + ':btn', 100)) {
       return;

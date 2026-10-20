@@ -27,29 +27,35 @@ export default function NitroGame({
     driftScore: 0,
     driftMultiplier: 1.0,
     driftComboActive: false,
-    racePosition: 2,
+    racePosition: 1,
     trackProgress: 0,
+    viewMode: 'shared',
+    cameraMode: 'chase',
   });
 
   const primaryPlayer = players?.[0];
-  const playerColor = primaryPlayer?.color || '#9a6bb2'; // Lavender/purple default matching screenshot
+  const playerColor = primaryPlayer?.color || '#9a6bb2';
 
-  // Keyboard R for quick reset
+  // Keyboard controls for development / desktop host
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.code === 'KeyR' && engineRef.current) {
         engineRef.current.resetVehicle();
+      } else if (e.code === 'KeyC' && engineRef.current) {
+        // Quick cycle camera
+        const currentMode = engineRef.current.cameraMode;
+        const nextMode = currentMode === 'chase' ? 'hood' : currentMode === 'hood' ? 'bumper' : 'chase';
+        engineRef.current.setCameraMode(nextMode);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Initialize Three.js Engine once on mount (do not recreate on player color or roster change)
+  // Initialize Three.js Engine once on mount
   useEffect(() => {
     if (!containerRef.current) return;
 
-    // Safety timeout in case GLB load stalls
     const timeout = setTimeout(() => {
       setIsLoading(false);
     }, 4000);
@@ -58,6 +64,7 @@ export default function NitroGame({
       const engine = new NitroEngine({
         container: containerRef.current,
         playerColor: playerColor,
+        isOwner: isOwner,
         onLoaded: () => {
           clearTimeout(timeout);
           setIsLoading(false);
@@ -94,7 +101,7 @@ export default function NitroGame({
         engineRef.current = null;
       }
     };
-  }, []);
+  }, [isOwner]);
 
   // Dynamically update car color without rebuilding the 3D engine
   useEffect(() => {
@@ -103,7 +110,7 @@ export default function NitroGame({
     }
   }, [playerColor]);
 
-  // Phase 5: Synchronize connected players to multi-car grid
+  // Synchronize connected players to multi-car grid
   useEffect(() => {
     if (engineRef.current && players) {
       engineRef.current.syncPlayers(players);
@@ -132,13 +139,40 @@ export default function NitroGame({
     return () => clearInterval(interval);
   }, [socket, isOwner, players, primaryPlayer]);
 
-  // Listen for mobile controller inputs and player disconnects via PlayPal socket
+  // Mode B: Online Multiplayer Authoritative State Synchronization
+  // Authoritative host broadcasts timestamped race snapshots at 20 Hz
+  useEffect(() => {
+    if (!socket || !isOwner) return;
+
+    const snapshotInterval = setInterval(() => {
+      if (!engineRef.current) return;
+      const snapshot = engineRef.current.getAuthoritativeSnapshot();
+      socket.emit('game:event', {
+        type: 'NITRO_SNAPSHOT',
+        ...snapshot,
+      });
+    }, 50);
+
+    return () => clearInterval(snapshotInterval);
+  }, [socket, isOwner]);
+
+  // Listen for socket inputs, snapshot events, and player disconnects via PlayPal socket
   useEffect(() => {
     if (!socket) return;
 
     const handleControllerInput = (data) => {
       if (engineRef.current) {
         engineRef.current.handleMobileInput(data);
+      }
+    };
+
+    const handleGameEvent = (data) => {
+      if (!data) return;
+      // Remote online displays apply authoritative snapshot from host
+      if (data.type === 'NITRO_SNAPSHOT' && !isOwner) {
+        if (engineRef.current) {
+          engineRef.current.applyRemoteSnapshot(data);
+        }
       }
     };
 
@@ -151,13 +185,15 @@ export default function NitroGame({
     };
 
     socket.on('controller:input', handleControllerInput);
+    socket.on('game:event', handleGameEvent);
     socket.on('room:players_updated', handlePlayersUpdated);
 
     return () => {
       socket.off('controller:input', handleControllerInput);
+      socket.off('game:event', handleGameEvent);
       socket.off('room:players_updated', handlePlayersUpdated);
     };
-  }, [socket]);
+  }, [socket, isOwner]);
 
   const handleTogglePause = () => {
     setIsPaused((prev) => {
@@ -187,7 +223,7 @@ export default function NitroGame({
         height: '100%',
         flex: 1,
         minHeight: '700px',
-        background: '#150a0a',
+        background: '#0d131f',
         overflow: 'hidden',
         userSelect: 'none',
       }}
@@ -213,7 +249,7 @@ export default function NitroGame({
             left: 0,
             width: '100%',
             height: '100%',
-            background: '#1f0d0b',
+            background: '#0a0e17',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -223,18 +259,21 @@ export default function NitroGame({
         >
           <div
             style={{
-              width: 50,
-              height: 50,
-              border: '3px solid rgba(255, 120, 50, 0.2)',
-              borderTop: '3px solid #ff7a30',
+              width: 54,
+              height: 54,
+              border: '3px solid rgba(0, 240, 255, 0.2)',
+              borderTop: '3px solid #00f0ff',
               borderRadius: '50%',
               animation: 'spin 0.8s linear infinite',
               marginBottom: 20,
             }}
           />
-          <h3 style={{ color: '#fff', fontSize: '1.2rem', fontWeight: 800, letterSpacing: 1.5 }}>
-            INITIALIZING NITRO MAYHEM...
+          <h3 style={{ color: '#fff', fontSize: '1.25rem', fontWeight: 900, letterSpacing: 2 }}>
+            STARTING NITRO MAYHEM
           </h3>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: 8 }}>
+            Loading high-fidelity sports car physics & canyon track...
+          </p>
           <style>{`@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }`}</style>
         </div>
       )}
@@ -248,7 +287,7 @@ export default function NitroGame({
             left: 0,
             width: '100%',
             height: '100%',
-            background: 'rgba(25, 10, 10, 0.95)',
+            background: 'rgba(10, 14, 24, 0.95)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -291,7 +330,7 @@ export default function NitroGame({
         </div>
       )}
 
-      {/* Modern Canyon Drift HUD */}
+      {/* Modern Forza-style Racing HUD */}
       {!isLoading && !errorMessage && (
         <NitroHUD
           telemetry={telemetry}
@@ -302,8 +341,11 @@ export default function NitroGame({
           onExitToLobby={onBackToLobby}
           playerColor={playerColor}
           onChangeViewMode={(mode) => engineRef.current?.setViewMode(mode)}
+          onChangeCameraMode={(cam) => engineRef.current?.setCameraMode(cam)}
           viewMode={telemetry?.viewMode || 'shared'}
+          cameraMode={telemetry?.cameraMode || 'chase'}
           players={players}
+          isOwner={isOwner}
         />
       )}
     </div>

@@ -3,9 +3,10 @@ import { createVehicleModel } from './VehicleModel';
 import { createTrackTelemetryCache } from './CanyonTrack';
 
 /**
- * Arcade Canyon Drift Vehicle Simulator
+ * High-Performance Sports Car Vehicle Simulator
  * Features authentic lateral drift physics, counter-steering,
- * tire smoke generation, road skidmark ribbons, and drift score combo metrics.
+ * tire smoke generation, road skidmark ribbons, speed-dependent steering lock,
+ * and progressive throttle/braking dynamics.
  */
 export class Vehicle {
   constructor(scene, color = '#9a6bb2', particleSystem = null, skidmarkSystem = null, onLoaded = null) {
@@ -13,7 +14,7 @@ export class Vehicle {
     this.particleSystem = particleSystem;
     this.skidmarkSystem = skidmarkSystem;
 
-    // Build low-poly wedge supercar model matching reference
+    // Build sports car model with GLB loader and procedural fallback
     this.model = createVehicleModel({
       primaryColor: color,
       stripeColor1: '#ffffff',
@@ -38,28 +39,28 @@ export class Vehicle {
     this.driftComboTimer = 0;
     this.lateralVelocity = 0; // Sideways slide velocity
 
-    // Physics Tuning (Smooth, realistic sports car progression)
-    this.MAX_SPEED = 42.0; // ~151 km/h standard top speed
-    this.MAX_REVERSE_SPEED = -15.0; // ~54 km/h reverse
-    this.ACCELERATION = 15.0; // Progressive smooth sports car acceleration (was 32)
-    this.BRAKING = 38.0; // Responsive braking
-    this.DRAG = 0.988;
-    this.STEER_SPEED = 5.2; // Quick steering snap
-    this.MAX_STEER = 0.62; // Max front wheel angle (~35 deg)
-    this.TURN_RATE = 2.6;
+    // Physics Tuning (Balanced arcade-realism like Forza Horizon)
+    this.MAX_SPEED = 44.0; // ~158 km/h standard top speed
+    this.MAX_REVERSE_SPEED = -14.0; // ~50 km/h reverse speed
+    this.ACCELERATION = 16.5; // Progressive sports car acceleration
+    this.BRAKING = 36.0; // Responsive braking
+    this.DRAG = 0.988; // Aerodynamic & rolling resistance
+    this.STEER_SPEED = 5.8; // Quick steering snap
+    this.MAX_STEER = 0.58; // Max front wheel angle (~33 deg)
+    this.TURN_RATE = 2.75;
 
     // Drift Parameters
-    this.DRIFT_THRESHOLD_SPEED = 18.0; // Needs at least ~65 km/h to initiate drift
-    this.DRIFT_TRACTION = 0.93; // How much sideways slide is allowed during drift
-    this.NORMAL_TRACTION = 0.72; // Snappy recovery when exiting drift
+    this.DRIFT_THRESHOLD_SPEED = 14.0; // ~50 km/h to initiate drift
+    this.DRIFT_TRACTION = 0.94; // Lateral slide retention during drift
+    this.NORMAL_TRACTION = 0.70; // Rapid grip recovery when exiting drift
 
     // Nitro Boost System
     this.nitro = 100.0; // 0 - 100%
     this.isNitroActive = false;
-    this.NITRO_BOOST_SPEED = 58.0; // ~208 km/h boost speed
+    this.NITRO_BOOST_SPEED = 59.0; // ~212 km/h boost speed
     this.NITRO_ACCELERATION = 28.0;
-    this.NITRO_CONSUMPTION_RATE = 30.0;
-    this.NITRO_RECHARGE_RATE = 15.0;
+    this.NITRO_CONSUMPTION_RATE = 28.0;
+    this.NITRO_RECHARGE_RATE = 14.0;
 
     // Visual Chassis Dynamics (Lean / Pitch / Camera shake)
     this.chassisRoll = 0;
@@ -70,6 +71,25 @@ export class Vehicle {
 
     // Independent per-vehicle track telemetry and collision cache
     this.trackCache = createTrackTelemetryCache();
+  }
+
+  setColor(color) {
+    if (this.model && typeof this.model.setColor === 'function') {
+      this.model.setColor(color);
+    }
+  }
+
+  getSpeedKmh() {
+    return Math.round(Math.abs(this.speed) * 3.6);
+  }
+
+  getDriftTelemetry() {
+    return {
+      isDrifting: this.isDrifting,
+      driftScore: Math.round(this.driftScore),
+      driftMultiplier: Number(this.driftMultiplier.toFixed(1)),
+      driftComboActive: this.driftComboTimer > 0,
+    };
   }
 
   update(dt, input, track) {
@@ -94,28 +114,28 @@ export class Vehicle {
       this.nitro = Math.min(100.0, this.nitro + this.NITRO_RECHARGE_RATE * dt);
     }
 
-    // Auto-throttle: Pressing nitro applies 100% drive so users don't need 3 fingers!
+    // Auto-throttle: Pressing nitro applies 100% drive so users don't need 3 fingers
     const effectiveThrottle = this.isNitroActive ? 1.0 : (input.throttle || 0);
 
-    // 2. Process Throttle & Braking (Braking works even while throttle is pressed)
-    const throttleLerp = 1 - Math.pow(1 - 0.10, dt * 60);
+    // 2. Process Throttle & Braking
+    const throttleLerp = 1 - Math.pow(1 - 0.12, dt * 60);
     this.currentThrottle += (effectiveThrottle - this.currentThrottle) * throttleLerp;
 
     const maxForward = this.isNitroActive ? this.NITRO_BOOST_SPEED : this.MAX_SPEED;
     const accelRate = this.isNitroActive ? this.NITRO_ACCELERATION : this.ACCELERATION;
 
-    // Smooth nitro overshoot decay: decelerate at 25 m/s² down to maxForward without snapping
+    // Smooth nitro overshoot decay: decelerate at 24 m/s² down to maxForward without snapping
     if (this.speed > maxForward) {
-      this.speed = Math.max(maxForward, this.speed - 25.0 * dt);
+      this.speed = Math.max(maxForward, this.speed - 24.0 * dt);
     }
 
     if (input.brake > 0) {
       // Responsive braking works regardless of whether throttle is held
-      if (this.speed > 0.5) {
+      if (this.speed > 0.4) {
         this.speed = Math.max(0, this.speed - this.BRAKING * input.brake * dt);
       } else if (effectiveThrottle === 0) {
         // Reverse only when virtually stopped and not pressing throttle
-        this.speed = Math.max(this.MAX_REVERSE_SPEED, this.speed - accelRate * 0.65 * input.brake * dt);
+        this.speed = Math.max(this.MAX_REVERSE_SPEED, this.speed - accelRate * 0.70 * input.brake * dt);
       }
     }
 
@@ -124,42 +144,50 @@ export class Vehicle {
         this.speed += this.BRAKING * dt;
         if (this.speed > 0) this.speed = 0;
       } else if (this.speed < maxForward) {
-        // Natural progressive launch from standstill
-        const launchTorque = Math.min(1.0, 0.40 + (this.speed / 12.0) * 0.60);
-        this.speed = Math.min(maxForward, this.speed + accelRate * this.currentThrottle * launchTorque * dt);
+        // Natural progressive launch torque curve (rich low-end launch, tapering at top end)
+        const speedNorm = this.speed / maxForward;
+        const torqueCurve = THREE.MathUtils.lerp(1.15, 0.45, Math.pow(speedNorm, 0.85));
+        this.speed = Math.min(maxForward, this.speed + accelRate * this.currentThrottle * torqueCurve * dt);
       }
     } else if (effectiveThrottle === 0 && input.brake === 0) {
+      // Off-throttle natural drag deceleration
       this.speed *= Math.pow(this.DRAG, dt * 60);
       if (Math.abs(this.speed) < 0.08) this.speed = 0;
     }
 
     // 3. Process Steering (Speed-dependent responsiveness for straight-line stability)
     const speedRatio = Math.min(1.0, Math.abs(this.speed) / this.MAX_SPEED);
-    const dynamicSteerLimit = this.MAX_STEER * THREE.MathUtils.lerp(1.0, 0.74, speedRatio);
-    const targetSteer = -input.steer * dynamicSteerLimit;
-    const steerLerp = 1 - Math.pow(1 - 0.25, dt * 60);
+    const dynamicSteerLimit = this.MAX_STEER * THREE.MathUtils.lerp(1.0, 0.72, speedRatio);
+    // Steering right (input.steer > 0) creates positive targetSteer (heading increases towards +X)
+    const targetSteer = input.steer * dynamicSteerLimit;
+    const steerLerp = 1 - Math.pow(1 - 0.28, dt * 60);
     this.steeringAngle += (targetSteer - this.steeringAngle) * steerLerp;
 
     // 4. Drift Mechanics Detection & Handling
     const isDriftInput = Boolean(input.drift);
-    const isHighSpeed = Math.abs(this.speed) >= 10.0; // ~36 km/h
-    const isHardTurn = Math.abs(this.steeringAngle) > 0.16;
+    const isHighSpeed = Math.abs(this.speed) >= this.DRIFT_THRESHOLD_SPEED;
+    const isHardTurn = Math.abs(this.steeringAngle) > 0.15;
     const isInitiatingDrift = isDriftInput || (input.brake > 0.1 && isHardTurn);
 
     // Initiate drift on dedicated DRIFT button/space or hard brake turn
     if (isHighSpeed && isInitiatingDrift && (isHardTurn || Math.abs(input.steer) > 0.2)) {
       this.isDrifting = true;
-    } else if (Math.abs(this.speed) < 8.0 || (!isDriftInput && Math.abs(this.steeringAngle) < 0.05 && input.brake <= 0.1)) {
+    } else if (Math.abs(this.speed) < 7.5 || (!isDriftInput && Math.abs(this.steeringAngle) < 0.04 && input.brake <= 0.1)) {
       this.isDrifting = false;
     }
 
     // Yaw Turn Rate (Speed-dependent, boosted during drift)
     if (Math.abs(this.speed) > 0.2) {
-      const speedNorm = Math.min(1.0, Math.abs(this.speed) / 18.0);
+      const speedNorm = Math.min(1.0, Math.abs(this.speed) / 16.0);
       const direction = Math.sign(this.speed);
-      const driftTurnMultiplier = this.isDrifting ? 1.35 : 1.0;
+      const driftTurnMultiplier = this.isDrifting ? 1.32 : 1.0;
       const yawDelta = this.steeringAngle * this.TURN_RATE * speedNorm * direction * driftTurnMultiplier * dt;
       this.heading += yawDelta;
+    } else if (effectiveThrottle > 0 || Math.abs(input.steer) > 0.04) {
+      // Responsive stationary / creeping steering response (starting grid or standstill preview)
+      const pivotRate = effectiveThrottle > 0 ? 1.25 : 0.55;
+      const stationaryTurn = this.steeringAngle * pivotRate * dt;
+      this.heading += stationaryTurn;
     }
 
     // 5. Calculate Velocity with Drift Slip & Lateral Slide
@@ -170,17 +198,29 @@ export class Vehicle {
 
     if (this.isDrifting) {
       // Controlled lateral slide builds up in the opposite direction of the steer
-      const targetLateral = -this.steeringAngle * this.speed * 0.42;
-      const slideLerp = 1 - Math.pow(1 - 0.12, dt * 60);
+      const targetLateral = -this.steeringAngle * this.speed * 0.44;
+      const slideLerp = 1 - Math.pow(1 - 0.14, dt * 60);
       this.lateralVelocity += (targetLateral - this.lateralVelocity) * slideLerp;
       // Do not bleed forward speed too quickly during drift if throttle is applied
       if (input.throttle > 0 && input.brake === 0) {
-        this.speed = Math.max(8.0, this.speed - 3.0 * dt);
+        this.speed = Math.max(8.0, this.speed - 2.8 * dt);
       }
+      // Accumulate drift points
+      this.driftScore += Math.abs(this.lateralVelocity) * 12.0 * dt * this.driftMultiplier;
+      this.driftMultiplier = Math.min(4.0, this.driftMultiplier + 0.15 * dt);
+      this.driftComboTimer = 1.8;
     } else {
       // Rapid lateral grip recovery so the car doesn't slide when driving normally
-      this.lateralVelocity *= Math.pow(0.72, dt * 60);
+      this.lateralVelocity *= Math.pow(0.70, dt * 60);
       if (Math.abs(this.lateralVelocity) < 0.04) this.lateralVelocity = 0;
+
+      // Drift combo cooldown timer
+      if (this.driftComboTimer > 0) {
+        this.driftComboTimer -= dt;
+        if (this.driftComboTimer <= 0) {
+          this.driftMultiplier = 1.0;
+        }
+      }
     }
 
     // Total displacement: forward velocity + sideways lateral drift
@@ -194,20 +234,20 @@ export class Vehicle {
     if (track) {
       const collision = track.checkCollision(nextX, nextZ, this.heading, this.trackCache);
       if (collision.collided) {
-        // Strictly clamp car position within the guardrail with safety margin - CANNOT penetrate!
+        // Strictly clamp car position within the guardrail with safety margin
         const pushX = (collision.normalX || 0) * 0.08;
         const pushZ = (collision.normalZ || 0) * 0.08;
         nextX = collision.clampedX + pushX;
         nextZ = collision.clampedZ + pushZ;
 
         // Bounce lateral velocity off the guardrail back toward road center
-        this.lateralVelocity = -this.lateralVelocity * 0.45;
+        this.lateralVelocity = -this.lateralVelocity * 0.40;
         this.isDrifting = false;
 
-        // Realistic friction scrub (dt-independent)
+        // Realistic friction scrub
         this.speed = Math.max(0, this.speed * Math.pow(0.985, dt * 60));
 
-        // Smoothly realign car heading with track curve so it glances cleanly along the guardrail
+        // Smoothly realign car heading with track curve
         const angleDiff = Math.atan2(
           Math.sin(collision.tangentHeading - this.heading),
           Math.cos(collision.tangentHeading - this.heading)
@@ -219,11 +259,11 @@ export class Vehicle {
     this.position.x = nextX;
     this.position.z = nextZ;
 
-    // Sync vertical elevation with track curve if available (dt-independent)
+    // Sync vertical elevation with track curve
     if (track && track.curve) {
       const tInfo = track.getTrackTelemetry(this.position, this.trackCache);
       if (tInfo && tInfo.trackPoint) {
-        const yLerp = 1 - Math.pow(1 - 0.20, dt * 60);
+        const yLerp = 1 - Math.pow(1 - 0.22, dt * 60);
         this.position.y += (tInfo.trackPoint.y - this.position.y) * yLerp;
       }
     }
@@ -236,16 +276,16 @@ export class Vehicle {
     this.model.frontLeftPivot.rotation.y = this.steeringAngle;
     this.model.frontRightPivot.rotation.y = this.steeringAngle;
 
-    // Spin all wheels
+    // Spin all wheels (v = omega * r)
     const wheelRotDelta = (this.speed * dt) / 0.38;
     this.model.frontLeftWheel.rotation.x += wheelRotDelta;
     this.model.frontRightWheel.rotation.x += wheelRotDelta;
     this.model.rearLeftWheel.rotation.x += wheelRotDelta;
     this.model.rearRightWheel.rotation.x += wheelRotDelta;
 
-    // Dynamic chassis body roll & pitch (dt-independent)
-    const targetRoll = (-this.steeringAngle - (this.lateralVelocity / 20.0)) * 0.16;
-    const targetPitch = (input.throttle - input.brake) * (this.isNitroActive ? 0.07 : 0.035);
+    // Dynamic chassis body roll & pitch
+    const targetRoll = (-this.steeringAngle - (this.lateralVelocity / 20.0)) * 0.15;
+    const targetPitch = (effectiveThrottle - input.brake) * (this.isNitroActive ? 0.06 : 0.03);
 
     const chassisLerp = 1 - Math.pow(1 - 0.18, dt * 60);
     this.chassisRoll += (targetRoll - this.chassisRoll) * chassisLerp;
@@ -254,124 +294,77 @@ export class Vehicle {
     this.model.root.rotation.z = this.chassisRoll;
     this.model.root.rotation.x = this.chassisPitch;
 
-    // 8. Drift VFX: Smoke Puffs & Skidmarks
-    const rearLeftTireWorld = new THREE.Vector3(-1.0, 0.05, -1.25)
-      .applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading)
-      .add(this.position);
-    const rearRightTireWorld = new THREE.Vector3(1.0, 0.05, -1.25)
-      .applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading)
-      .add(this.position);
-
-    if (this.isDrifting && Math.abs(this.speed) > 10.0) {
-      // Drift Score Accumulation
-      const driftPoints = Math.round(Math.abs(this.lateralVelocity) * 12 * this.driftMultiplier);
-      this.driftScore += driftPoints;
-      this.driftMultiplier = Math.min(5.0, this.driftMultiplier + 0.15 * dt);
-      this.driftComboTimer = 1.5;
-
-      // Spawn Billowing Low-Poly Drift Smoke Puffs (Just like in screenshot!)
-      if (this.particleSystem && Math.random() < 0.75) {
-        this.particleSystem.emitSmoke(
-          rearLeftTireWorld.x,
-          rearLeftTireWorld.y,
-          rearLeftTireWorld.z,
-          new THREE.Vector3(totalVelX * 0.1, 0.5, totalVelZ * 0.1),
-          0.65
-        );
-        this.particleSystem.emitSmoke(
-          rearRightTireWorld.x,
-          rearRightTireWorld.y,
-          rearRightTireWorld.z,
-          new THREE.Vector3(totalVelX * 0.1, 0.5, totalVelZ * 0.1),
-          0.65
-        );
-      }
-
-      // Lay down dark asphalt tire skidmarks
-      if (this.skidmarkSystem) {
-        this.skidmarkSystem.addSkidmark(
-          rearLeftTireWorld,
-          rearRightTireWorld,
-          this.heading,
-          Math.min(1.0, Math.abs(this.lateralVelocity) / 8.0)
-        );
-      }
-    } else {
-      // Drift combo cooldown
-      if (this.driftComboTimer > 0) {
-        this.driftComboTimer -= dt;
-      } else {
-        this.driftMultiplier = 1.0;
+    // 8. Visual Nitro Flames & Particle Effects
+    const showFlames = this.isNitroActive;
+    if (this.model.flameL && this.model.flameR) {
+      this.model.flameL.visible = showFlames;
+      this.model.flameR.visible = showFlames;
+      if (showFlames) {
+        const flicker = 0.85 + Math.random() * 0.35;
+        this.model.flameL.scale.set(flicker, flicker, flicker * (1.1 + Math.random() * 0.4));
+        this.model.flameR.scale.copy(this.model.flameL.scale);
+        if (this.model.nitroFlameMaterial) {
+          this.model.nitroFlameMaterial.opacity = 0.95;
+        }
       }
     }
 
-    // Nitro Exhaust Jet Flames
-    if (this.isNitroActive) {
-      if (this.model.flameL) this.model.flameL.visible = true;
-      if (this.model.flameR) this.model.flameR.visible = true;
-      this.model.nitroFlameMaterial.opacity = 0.9 + Math.random() * 0.1;
-      const pulseScale = 1.0 + Math.random() * 0.45;
-      this.model.flameL.scale.set(pulseScale, pulseScale, pulseScale * 1.6);
-      this.model.flameR.scale.set(pulseScale, pulseScale, pulseScale * 1.6);
-    } else {
-      if (this.model.flameL) this.model.flameL.visible = false;
-      if (this.model.flameR) this.model.flameR.visible = false;
-      this.model.nitroFlameMaterial.opacity = 0.0;
+    // Tire smoke & skidmarks during drift or hard braking
+    if (this.isDrifting || (input.brake > 0.5 && this.speed > 8.0)) {
+      if (this.particleSystem && typeof this.particleSystem.emitTireSmoke === 'function') {
+        const rearWheelPosL = new THREE.Vector3(-0.94, 0.1, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
+        const rearWheelPosR = new THREE.Vector3(0.94, 0.1, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
+        this.particleSystem.emitTireSmoke(rearWheelPosL, 2);
+        this.particleSystem.emitTireSmoke(rearWheelPosR, 2);
+      }
+      if (this.skidmarkSystem && typeof this.skidmarkSystem.addSkidmarks === 'function') {
+        const rearL = new THREE.Vector3(-0.94, 0.03, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
+        const rearR = new THREE.Vector3(0.94, 0.03, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
+        this.skidmarkSystem.addSkidmarks(rearL, rearR);
+      }
     }
-  }
-
-  getSpeedKmh() {
-    return Math.round(Math.abs(this.speed) * 3.6);
-  }
-
-  getDriftTelemetry() {
-    return {
-      isDrifting: this.isDrifting,
-      driftScore: this.driftScore,
-      driftMultiplier: parseFloat(this.driftMultiplier.toFixed(1)),
-      driftComboActive: this.driftComboTimer > 0,
-    };
   }
 
   reset(x = 0, z = 0, heading = 0, y = 0) {
     this.position.set(x, y, z);
     this.heading = heading;
     this.speed = 0;
-    this.steeringAngle = 0;
     this.lateralVelocity = 0;
+    this.steeringAngle = 0;
     this.isDrifting = false;
-    this.nitro = 100.0;
     this.isNitroActive = false;
+    this.nitro = 100.0;
     this.isNitroLocked = false;
     this.currentThrottle = 0;
-    this.driftScore = 0;
-    this.driftMultiplier = 1.0;
-    this.driftComboTimer = 0;
     this.chassisRoll = 0;
     this.chassisPitch = 0;
-    if (this.trackCache) {
-      this.trackCache.hasCachedT = false;
-      this.trackCache.lastQueryPos.set(-999999, -999999, -999999);
-    }
+
     if (this.model && this.model.root) {
       this.model.root.position.copy(this.position);
       this.model.root.rotation.set(0, this.heading, 0);
+      if (this.model.flameL) this.model.flameL.visible = false;
+      if (this.model.flameR) this.model.flameR.visible = false;
     }
-  }
 
-  setColor(newColor) {
-    if (this.model && typeof this.model.setColor === 'function') {
-      this.model.setColor(newColor);
+    if (this.trackCache) {
+      this.trackCache.hasCachedT = false;
+      this.trackCache.cachedT = 0;
     }
   }
 
   dispose() {
-    if (this.model.root.parent) {
+    if (this.model && this.model.root && this.model.root.parent) {
       this.model.root.parent.remove(this.model.root);
     }
-    if (this.model.geometries) {
-      this.model.geometries.forEach((geo) => geo.dispose());
+    if (this.model && this.model.materials) {
+      this.model.materials.forEach((m) => {
+        if (m && typeof m.dispose === 'function') m.dispose();
+      });
     }
-    this.model.materials.forEach((mat) => mat.dispose());
+    if (this.model && this.model.geometries) {
+      this.model.geometries.forEach((g) => {
+        if (g && typeof g.dispose === 'function') g.dispose();
+      });
+    }
   }
 }

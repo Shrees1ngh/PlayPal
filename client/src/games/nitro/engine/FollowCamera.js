@@ -1,30 +1,40 @@
 import * as THREE from 'three';
 
 /**
- * Cinematic Dynamic Chase Camera
+ * Cinematic Dynamic Racing Camera
+ * Supports Chase View (Default), Hood View, and Bumper/Cockpit View.
  * Features inertia smoothing, drift sway, bounded roll tilting, and speed-reactive FOV.
- * Fixes cumulative camera roll bug by using an explicitly bounded, smoothed target roll.
  */
 export class FollowCamera {
-  constructor(camera) {
+  constructor(camera, mode = 'chase') {
     this.camera = camera;
-    this.distance = 5.8; // Low-slung chase distance
-    this.height = 1.75; // Just above car roof for dramatic speed perspective
-    this.lookAheadDistance = 7.5;
+    this.mode = mode; // 'chase' | 'hood' | 'bumper'
+
+    // Chase view presets (low-slung, dynamic third-person)
+    this.distance = 5.6;
+    this.height = 1.68;
+    this.lookAheadDistance = 8.0;
 
     this.currentPosition = new THREE.Vector3();
     this.currentTarget = new THREE.Vector3();
 
     // FOV Tuning
     this.baseFov = 64;
-    this.nitroFov = 76;
+    this.nitroFov = 74;
     this.currentFov = 64;
 
     // Camera roll tracking (strictly bounded, non-accumulative)
     this.currentRoll = 0;
-    this.maxRoll = 0.20; // ~11.5 degrees maximum tilt
+    this.maxRoll = 0.16; // ~9.2 degrees maximum tilt
 
     this.initialized = false;
+  }
+
+  setMode(newMode) {
+    if (newMode === 'chase' || newMode === 'hood' || newMode === 'bumper') {
+      this.mode = newMode;
+      // Do not reset position abruptly to keep view transition smooth
+    }
   }
 
   update(vehicle, dt) {
@@ -33,7 +43,7 @@ export class FollowCamera {
     const carPos = vehicle.position;
     const heading = vehicle.heading;
     const speed = vehicle.speed;
-    const speedNorm = Math.min(1.0, Math.abs(speed) / vehicle.MAX_SPEED);
+    const speedNorm = Math.min(1.0, Math.abs(speed) / (vehicle.MAX_SPEED || 42.0));
 
     // Direction vector of the car
     const forwardX = Math.sin(heading);
@@ -41,22 +51,58 @@ export class FollowCamera {
     const rightX = Math.cos(heading);
     const rightZ = -Math.sin(heading);
 
-    // Dynamic camera distance based on speed and boost
-    const dynamicDist = this.distance + speedNorm * 1.4 + (vehicle.isNitroActive ? 2.0 : 0);
-    const dynamicHeight = this.height + speedNorm * 0.3;
+    let desiredX = 0;
+    let desiredY = 0;
+    let desiredZ = 0;
+    let targetX = 0;
+    let targetY = 0;
+    let targetZ = 0;
+    let driftSway = 0;
+    let targetRollVal = 0;
 
-    // Camera drift sway offset: camera lags slightly behind sideways slide to frame the drift angle
-    const driftSway = (vehicle.lateralVelocity || 0) * 0.16;
+    if (this.mode === 'hood') {
+      // Hood View: Mounted on the bonnet just in front of windshield
+      desiredX = carPos.x + forwardX * 0.45;
+      desiredY = carPos.y + 0.96;
+      desiredZ = carPos.z + forwardZ * 0.45;
 
-    // Desired camera position behind vehicle
-    const desiredX = carPos.x - forwardX * dynamicDist + rightX * driftSway;
-    const desiredY = carPos.y + dynamicHeight;
-    const desiredZ = carPos.z - forwardZ * dynamicDist + rightZ * driftSway;
+      targetX = carPos.x + forwardX * 24.0;
+      targetY = carPos.y + 0.92;
+      targetZ = carPos.z + forwardZ * 24.0;
 
-    // Look target ahead of car hood
-    const targetX = carPos.x + forwardX * this.lookAheadDistance;
-    const targetY = carPos.y + 0.85;
-    const targetZ = carPos.z + forwardZ * this.lookAheadDistance;
+      targetRollVal = (vehicle.steeringAngle || 0) * 0.05;
+    } else if (this.mode === 'bumper') {
+      // Bumper View: Ultra-low asphalt skimming view for raw speed sensation
+      desiredX = carPos.x + forwardX * 1.95;
+      desiredY = carPos.y + 0.44;
+      desiredZ = carPos.z + forwardZ * 1.95;
+
+      targetX = carPos.x + forwardX * 22.0;
+      targetY = carPos.y + 0.42;
+      targetZ = carPos.z + forwardZ * 22.0;
+
+      targetRollVal = (vehicle.steeringAngle || 0) * 0.04;
+    } else {
+      // Chase View (Default): Third-person dynamic chase
+      const dynamicDist = this.distance + speedNorm * 1.2 + (vehicle.isNitroActive ? 1.8 : 0);
+      const dynamicHeight = this.height + speedNorm * 0.25;
+
+      driftSway = (vehicle.lateralVelocity || 0) * 0.14;
+
+      desiredX = carPos.x - forwardX * dynamicDist + rightX * driftSway;
+      desiredY = carPos.y + dynamicHeight;
+      desiredZ = carPos.z - forwardZ * dynamicDist + rightZ * driftSway;
+
+      targetX = carPos.x + forwardX * this.lookAheadDistance;
+      targetY = carPos.y + 0.85;
+      targetZ = carPos.z + forwardZ * this.lookAheadDistance;
+
+      targetRollVal = THREE.MathUtils.clamp(
+        ((vehicle.steeringAngle || 0) * 0.07) - (driftSway * 0.04),
+        -this.maxRoll,
+        this.maxRoll
+      );
+    }
 
     if (!this.initialized) {
       this.currentPosition.set(desiredX, desiredY, desiredZ);
@@ -64,8 +110,11 @@ export class FollowCamera {
       this.initialized = true;
     } else {
       // Smooth position lerp with cinematic lag
-      const posLerp = Math.min(1.0, 7.8 * dt);
-      const targetLerp = Math.min(1.0, 11.0 * dt);
+      const posLerpRate = this.mode === 'chase' ? 8.2 : 18.0;
+      const targetLerpRate = this.mode === 'chase' ? 12.0 : 20.0;
+
+      const posLerp = Math.min(1.0, posLerpRate * dt);
+      const targetLerp = Math.min(1.0, targetLerpRate * dt);
 
       this.currentPosition.x += (desiredX - this.currentPosition.x) * posLerp;
       this.currentPosition.y += (desiredY - this.currentPosition.y) * posLerp;
@@ -77,18 +126,15 @@ export class FollowCamera {
     }
 
     // Dynamic FOV rush when nitro is engaged
-    const targetFov = vehicle.isNitroActive ? this.nitroFov : this.baseFov + speedNorm * 6;
+    const targetFov = vehicle.isNitroActive
+      ? this.nitroFov
+      : this.baseFov + speedNorm * (this.mode === 'chase' ? 5 : 8);
     this.currentFov += (targetFov - this.currentFov) * Math.min(1.0, 8.0 * dt);
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
 
-    // Bounded camera roll: smoothly tilts into turns and slides without accumulating
-    const targetRoll = THREE.MathUtils.clamp(
-      (vehicle.steeringAngle * 0.08) - (driftSway * 0.045),
-      -this.maxRoll,
-      this.maxRoll
-    );
-    this.currentRoll += (targetRoll - this.currentRoll) * Math.min(1.0, 8.5 * dt);
+    // Bounded camera roll
+    this.currentRoll += (targetRollVal - this.currentRoll) * Math.min(1.0, 9.0 * dt);
 
     // Apply camera transform and true view-axis camera roll
     this.camera.position.copy(this.currentPosition);

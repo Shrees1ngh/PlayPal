@@ -1,26 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Play,
   RotateCcw,
   LogOut,
-  Gauge,
   Zap,
-  Activity,
   Trophy,
-  Flame,
   Flag,
   Clock,
-  Award,
-  MapPin,
-  Maximize2,
-  Minimize2,
+  Camera,
   Columns,
   Rows,
-  Video,
+  Maximize2,
+  CheckCircle,
 } from 'lucide-react';
 
 /**
- * Classic Need for Speed Nitro Vignette & Radial Speed Blur Overlay
+ * High-Speed Motion Vignette & Boost Glow
  */
 function NitroSpeedVignette({ isBoosting, boostColor = '#00F0FF' }) {
   if (!isBoosting) return null;
@@ -36,98 +31,14 @@ function NitroSpeedVignette({ isBoosting, boostColor = '#00F0FF' }) {
         pointerEvents: 'none',
         zIndex: 15,
         overflow: 'hidden',
-        boxShadow: `inset 0 0 120px 40px ${boostColor}55, inset 0 0 220px 80px rgba(255, 0, 128, 0.35)`,
-        animation: 'nitroPulse 0.4s ease-in-out infinite alternate',
+        boxShadow: `inset 0 0 100px 30px ${boostColor}44, inset 0 0 180px 60px rgba(0, 150, 255, 0.25)`,
+        animation: 'nitroPulse 0.3s ease-in-out infinite alternate',
       }}
     >
-      {/* Radial Speed Lines streaming from screen center */}
-      <svg
-        width="100%"
-        height="100%"
-        viewBox="0 0 1000 600"
-        preserveAspectRatio="none"
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '100%',
-          opacity: 0.75,
-        }}
-      >
-        <defs>
-          <linearGradient id="nitroStreakGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="transparent" />
-            <stop offset="60%" stopColor="#ffffff" stopOpacity="0.4" />
-            <stop offset="100%" stopColor={boostColor} stopOpacity="0.9" />
-          </linearGradient>
-        </defs>
-        {Array.from({ length: 28 }).map((_, i) => {
-          const angle = (i / 28) * Math.PI * 2;
-          const r1 = 180 + (i % 5) * 30;
-          const r2 = 650;
-          const cx = 500;
-          const cy = 300;
-          const x1 = cx + Math.cos(angle) * r1;
-          const y1 = cy + Math.sin(angle) * r1 * 0.6;
-          const x2 = cx + Math.cos(angle) * r2;
-          const y2 = cy + Math.sin(angle) * r2 * 0.6;
-          return (
-            <line
-              key={i}
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              stroke="url(#nitroStreakGrad)"
-              strokeWidth={1.5 + (i % 3)}
-              strokeLinecap="round"
-              style={{
-                animation: `streakDash 0.25s linear infinite ${i * 0.03}s`,
-              }}
-            />
-          );
-        })}
-      </svg>
-
-      {/* Top Nitro Banner Flash */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 80,
-          left: '50%',
-          transform: 'translateX(-50%)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '6px 20px',
-          borderRadius: 20,
-          background: 'rgba(0, 0, 0, 0.65)',
-          border: `2px solid ${boostColor}`,
-          boxShadow: `0 0 25px ${boostColor}`,
-          color: '#fff',
-          fontWeight: 900,
-          fontSize: '0.9rem',
-          letterSpacing: 3,
-          textTransform: 'uppercase',
-          animation: 'nitroTextGlow 0.3s ease infinite alternate',
-        }}
-      >
-        <Zap size={16} color={boostColor} /> NITRO BOOST ACTIVE <Zap size={16} color={boostColor} />
-      </div>
-
       <style>{`
         @keyframes nitroPulse {
-          0% { filter: contrast(1.1) brightness(1.05); }
-          100% { filter: contrast(1.25) brightness(1.15); }
-        }
-        @keyframes streakDash {
-          0% { stroke-dasharray: 40 80; stroke-dashoffset: 0; }
-          100% { stroke-dasharray: 60 40; stroke-dashoffset: -120; }
-        }
-        @keyframes nitroTextGlow {
-          0% { transform: translateX(-50%) scale(0.98); opacity: 0.9; }
-          100% { transform: translateX(-50%) scale(1.02); opacity: 1; }
+          0% { filter: contrast(1.08) brightness(1.04); }
+          100% { filter: contrast(1.2) brightness(1.12); }
         }
       `}</style>
     </div>
@@ -135,321 +46,144 @@ function NitroSpeedVignette({ isBoosting, boostColor = '#00F0FF' }) {
 }
 
 /**
- * Reusable Player Gauge Card for Single Player or Split Screen viewports
+ * Compact Viewport HUD Card for Split Screen (P1, P2, P3, P4)
  */
-function PlayerGaugeCard({ p, isCompact = false }) {
+function ViewportHUDCard({ p, isMini = false }) {
   if (!p) return null;
-
   const speed = p.speedKmh || 0;
   const nitro = p.nitro ?? 100;
   const isNitroActive = p.isNitroActive || false;
-  const isDrifting = p.isDrifting || false;
-  const driftScore = p.driftScore || 0;
-  const driftMultiplier = p.driftMultiplier || 1.0;
-  const isReversing = p.isReversing || false;
-  const is1st = !p.racePosition || p.racePosition === 1;
   const themeColor = p.color || '#00F0FF';
-
-  const speedPercent = Math.min(100, Math.round((speed / 200) * 100));
+  const is1st = p.racePosition === 1;
 
   return (
     <div
-      className="glass-panel"
       style={{
-        padding: isCompact ? '12px 18px' : '16px 24px',
+        background: 'rgba(10, 14, 24, 0.85)',
+        backdropFilter: 'blur(8px)',
+        border: isNitroActive ? `2px solid ${themeColor}` : '1px solid rgba(255, 255, 255, 0.16)',
+        boxShadow: isNitroActive ? `0 0 20px ${themeColor}66` : '0 4px 20px rgba(0, 0, 0, 0.6)',
+        borderRadius: 14,
+        padding: isMini ? '8px 12px' : '10px 16px',
         display: 'flex',
         alignItems: 'center',
-        gap: isCompact ? 16 : 24,
-        border: isNitroActive
-          ? `2px solid ${themeColor}`
-          : isDrifting
-          ? '2px solid #ff7a22'
-          : `1px solid rgba(255, 255, 255, 0.18)`,
-        boxShadow: isNitroActive
-          ? `0 0 30px ${themeColor}66`
-          : isDrifting
-          ? '0 0 30px rgba(255, 122, 34, 0.4)'
-          : '0 8px 32px rgba(0, 0, 0, 0.5)',
-        background: 'rgba(12, 16, 26, 0.88)',
-        borderRadius: 20,
+        gap: isMini ? 12 : 16,
         pointerEvents: 'auto',
-        transition: 'border 0.15s ease, box-shadow 0.15s ease',
       }}
     >
-      {/* Player Identity & Place Badge */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: isCompact ? 90 : 120 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: isCompact ? '1.2rem' : '1.4rem' }}>{p.avatar || '🏎️'}</span>
-          <span
-            style={{
-              fontWeight: 900,
-              fontSize: isCompact ? '0.85rem' : '0.95rem',
-              color: themeColor,
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              maxWidth: 100,
-            }}
-          >
+          <span style={{ fontSize: isMini ? '1.0rem' : '1.2rem' }}>{p.avatar || '🏎️'}</span>
+          <span style={{ fontWeight: 900, fontSize: '0.85rem', color: themeColor }}>
             {p.name || 'Player'}
           </span>
         </div>
-
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '2px 8px',
-            borderRadius: 6,
-            background: is1st ? 'rgba(255, 215, 0, 0.18)' : 'rgba(255, 255, 255, 0.08)',
-            border: is1st ? '1px solid rgba(255, 215, 0, 0.5)' : '1px solid rgba(255, 255, 255, 0.15)',
-            width: 'fit-content',
-          }}
-        >
-          <Trophy size={12} color={is1st ? '#ffd700' : '#cbd5e1'} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <span
             style={{
+              fontSize: '0.7rem',
               fontWeight: 900,
-              fontSize: '0.72rem',
-              color: is1st ? '#ffd700' : '#e2e8f0',
-              letterSpacing: 0.5,
+              padding: '1px 6px',
+              borderRadius: 4,
+              background: is1st ? 'rgba(255, 215, 0, 0.2)' : 'rgba(255, 255, 255, 0.1)',
+              color: is1st ? '#ffd700' : '#cbd5e1',
             }}
           >
-            {is1st ? '1ST' : `${p.racePosition || 2}ND`}
+            {is1st ? '1ST' : `${p.racePosition}TH`}
           </span>
-          {p.trackProgress !== undefined && (
-            <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-              {p.trackProgress}%
-            </span>
-          )}
+          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+            L{p.lap || 1}/3
+          </span>
         </div>
       </div>
 
-      {/* Speedometer Readout */}
       <div style={{ textAlign: 'right' }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, justifyContent: 'flex-end' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 2, justifyContent: 'flex-end' }}>
           <span
             style={{
-              fontSize: isCompact ? '2.4rem' : '3.2rem',
+              fontSize: isMini ? '1.8rem' : '2.2rem',
               fontWeight: 900,
-              color: isNitroActive ? themeColor : isDrifting ? '#ffba42' : '#ffffff',
               lineHeight: 1,
               fontVariantNumeric: 'tabular-nums',
-              textShadow: isNitroActive
-                ? `0 0 20px ${themeColor}`
-                : isDrifting
-                ? '0 0 20px #ff7a22'
-                : '0 2px 10px rgba(0,0,0,0.5)',
+              color: isNitroActive ? themeColor : '#fff',
             }}
           >
             {speed}
           </span>
-          <span style={{ fontSize: isCompact ? '0.75rem' : '0.85rem', fontWeight: 800, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--text-muted)' }}>
             KM/H
           </span>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginTop: 4 }}>
-          {isDrifting && (
-            <span
-              style={{
-                fontSize: '0.68rem',
-                fontWeight: 900,
-                padding: '1px 6px',
-                borderRadius: 4,
-                background: 'rgba(255, 170, 0, 0.22)',
-                color: '#ffd043',
-                border: '1px solid rgba(255, 180, 0, 0.4)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-              }}
-            >
-              <Flame size={10} color="#ffd043" /> {driftMultiplier}x
-            </span>
-          )}
-          <span
-            style={{
-              fontSize: '0.68rem',
-              fontWeight: 800,
-              padding: '1px 6px',
-              borderRadius: 4,
-              background: isReversing
-                ? '#FF3366'
-                : isDrifting
-                ? '#ff7a22'
-                : speed > 0
-                ? '#00FF88'
-                : '#555',
-              color: '#000',
-            }}
-          >
-            {isReversing ? 'REV' : isDrifting ? 'DRIFT' : speed > 0 ? 'DRIVE' : 'IDLE'}
-          </span>
-          <div
-            style={{
-              width: isCompact ? 60 : 80,
-              height: 5,
-              background: 'rgba(255,255,255,0.1)',
-              borderRadius: 3,
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                width: `${speedPercent}%`,
-                height: '100%',
-                background: isNitroActive
-                  ? `linear-gradient(90deg, ${themeColor}, #FFFFFF)`
-                  : isDrifting
-                  ? 'linear-gradient(90deg, #ff7a22, #ffd700)'
-                  : 'linear-gradient(90deg, #00FF88, #00F0FF)',
-                transition: 'width 0.05s linear',
-              }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Nitro Gauge */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: isCompact ? 100 : 130 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 3,
-              fontSize: isCompact ? '0.72rem' : '0.76rem',
-              fontWeight: 800,
-              color: themeColor,
-            }}
-          >
-            <Zap size={12} /> NITRO
-          </span>
-          <span style={{ fontSize: isCompact ? '0.78rem' : '0.82rem', fontWeight: 800, color: '#fff' }}>
-            {nitro}%
-          </span>
-        </div>
-
+        {/* Mini Nitro Bar */}
         <div
           style={{
-            width: '100%',
-            height: isCompact ? 10 : 12,
-            background: 'rgba(0, 0, 0, 0.45)',
-            borderRadius: 3,
-            padding: 1.5,
-            border: `1px solid ${themeColor}44`,
-            boxSizing: 'border-box',
+            width: isMini ? 60 : 80,
+            height: 4,
+            background: 'rgba(255, 255, 255, 0.12)',
+            borderRadius: 2,
+            overflow: 'hidden',
+            marginTop: 4,
           }}
         >
           <div
             style={{
               width: `${nitro}%`,
               height: '100%',
-              borderRadius: 2,
               background: isNitroActive
-                ? `linear-gradient(90deg, ${themeColor}, #FF00FF)`
-                : `linear-gradient(90deg, #0077FF, ${themeColor})`,
-              boxShadow: isNitroActive ? `0 0 12px ${themeColor}` : 'none',
+                ? '#fff'
+                : 'linear-gradient(90deg, #00F0FF, #0088ff)',
               transition: 'width 0.1s linear',
             }}
           />
-        </div>
-
-        <div
-          style={{
-            fontSize: '0.62rem',
-            color: isNitroActive ? themeColor : 'var(--text-muted)',
-            fontWeight: 700,
-            letterSpacing: 0.5,
-          }}
-        >
-          {isNitroActive ? 'BOOST' : nitro < 100 ? 'CHARGING...' : 'FULL'}
         </div>
       </div>
     </div>
   );
 }
 
+/**
+ * Modern Motorsport Racing HUD
+ */
 export default function NitroHUD({
-  telemetry,
-  isPaused,
+  telemetry = {},
+  isPaused = false,
   onTogglePause,
   onResetVehicle,
   onRestartRace,
   onExitToLobby,
-  playerColor = '#9a6bb2',
+  playerColor = '#00F0FF',
   onChangeViewMode,
-  viewMode = 'vertical',
+  onChangeCameraMode,
+  viewMode = 'shared',
+  cameraMode = 'chase',
   players = [],
+  isOwner = true,
 }) {
-  const [showDiag, setShowDiag] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
+  const [showMinimap, setShowMinimap] = useState(true);
 
-  const handleToggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
-  };
+  const speed = telemetry.speedKmh || 0;
+  const nitro = telemetry.nitro ?? 100;
+  const isNitroActive = telemetry.isNitroActive || false;
+  const isReversing = telemetry.isReversing || false;
+  const isDrifting = telemetry.isDrifting || false;
+  const driftScore = telemetry.driftScore || 0;
+  const driftMultiplier = telemetry.driftMultiplier || 1.0;
+  const racePosition = telemetry.racePosition || 1;
+  const currentLap = telemetry.lap || 1;
+  const totalLaps = telemetry.totalLaps || 3;
+  const countdown = telemetry.countdown;
+  const raceState = telemetry.raceState || 'COUNTDOWN';
+  const isMultiplayer = telemetry.isMultiplayer || false;
+  const playersTelem = telemetry.playersTelemetry || [];
+  const steerInputVal = Number(telemetry.steerInput ?? 0);
 
-  useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  const isSplitActive = isMultiplayer && viewMode !== 'shared' && playersTelem.length >= 2;
 
-  const speed = telemetry?.speedKmh || 0;
-  const nitro = telemetry?.nitro ?? 100;
-  const isNitroActive = telemetry?.isNitroActive || false;
-  const isDrifting = telemetry?.isDrifting || false;
-  const driftScore = telemetry?.driftScore || 0;
-  const driftMultiplier = telemetry?.driftMultiplier || 1.0;
-  const racePosition = telemetry?.racePosition || 1;
-  const trackProgress = telemetry?.trackProgress || 0;
-  const fps = telemetry?.fps || 60;
-  const drawCalls = telemetry?.drawCalls || 0;
-  const triangles = telemetry?.triangles || 0;
-  const isReversing = telemetry?.isReversing || false;
-
-  // Multi-player telemetry roster
-  const isMultiplayer = Boolean(telemetry?.isMultiplayer && telemetry?.playersTelemetry?.length >= 2);
-  const currentViewMode = telemetry?.viewMode || viewMode || 'vertical';
-  const playersTelem = telemetry?.playersTelemetry || [];
-  const p1 = playersTelem[0] || {
-    name: 'Player 1',
-    avatar: '🚀',
-    color: playerColor,
-    speedKmh: speed,
-    nitro,
-    isNitroActive,
-    isDrifting,
-    driftScore,
-    driftMultiplier,
-    isReversing,
-    racePosition,
-    trackProgress,
-  };
-  const p2 = playersTelem[1] || null;
-
-  // Phase 3 Race Metrics
-  const raceState = telemetry?.raceState || 'RACING';
-  const countdown = telemetry?.countdown;
-  const raceTimeFormatted = telemetry?.raceTimeFormatted || '00:00.00';
-  const bestLapTimeFormatted = telemetry?.bestLapTimeFormatted;
-  const lap = telemetry?.lap || 1;
-  const totalLaps = telemetry?.totalLaps || 3;
-
-  // Minimap track path and coordinates
-  const minimap = telemetry?.minimap;
-  const minimapPoints = minimap?.points || [];
-  const svgPoints = minimapPoints.length > 0 ? minimapPoints.map((p) => `${p.x},${p.y}`).join(' ') : '';
-  const startPoint = minimapPoints[0];
-
-  // Winner calculation for FINISHED overlay
-  const winner = playersTelem.find((p) => p.racePosition === 1) || p1;
+  // Gear indicator (D / R / BOOST)
+  let gearText = 'D';
+  if (isReversing) gearText = 'R';
+  else if (isNitroActive) gearText = 'NITRO';
+  else if (speed === 0) gearText = 'N';
 
   return (
     <div
@@ -460,567 +194,569 @@ export default function NitroHUD({
         width: '100%',
         height: '100%',
         pointerEvents: 'none',
+        zIndex: 10,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: isMultiplayer ? '16px 20px' : '24px 32px',
+        padding: 24,
         boxSizing: 'border-box',
-        fontFamily: "'Inter', system-ui, -apple-system, sans-serif",
+        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
       }}
     >
-      {/* Classic Need for Speed Nitro Vignette & Radial Speed Blur Overlay */}
-      <NitroSpeedVignette
-        isBoosting={Boolean(isNitroActive || p1.isNitroActive || p2?.isNitroActive)}
-        boostColor={p1.isNitroActive ? (p1.color || '#00F0FF') : (p2?.isNitroActive ? (p2.color || '#FF0055') : playerColor)}
-      />
+      <NitroSpeedVignette isBoosting={isNitroActive} boostColor={playerColor} />
 
-      {/* Visual Divider Line for Split Screen viewports */}
-      {isMultiplayer && currentViewMode === 'vertical' && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            left: '50%',
-            width: 3,
-            transform: 'translateX(-50%)',
-            background: 'linear-gradient(to bottom, transparent, rgba(0, 240, 255, 0.45), rgba(255, 0, 85, 0.45), transparent)',
-            boxShadow: '0 0 14px rgba(0, 240, 255, 0.4)',
-            zIndex: 5,
-            pointerEvents: 'none',
-          }}
-        />
-      )}
-      {isMultiplayer && currentViewMode === 'horizontal' && (
-        <div
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            top: '50%',
-            height: 3,
-            transform: 'translateY(-50%)',
-            background: 'linear-gradient(to right, transparent, rgba(0, 240, 255, 0.45), rgba(255, 0, 85, 0.45), transparent)',
-            boxShadow: '0 0 14px rgba(0, 240, 255, 0.4)',
-            zIndex: 5,
-            pointerEvents: 'none',
-          }}
-        />
-      )}
-
-      {/* Top Header Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', zIndex: 20 }}>
-        {/* Left: Title & Track info */}
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', pointerEvents: 'auto', flexWrap: 'wrap' }}>
-          <div className="glass-panel" style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                width: 12,
-                height: 12,
-                borderRadius: '50%',
-                background: playerColor,
-                boxShadow: `0 0 12px ${playerColor}`,
-              }}
-            />
-            <span style={{ fontWeight: 900, fontSize: '0.95rem', letterSpacing: 1.5, color: '#fff' }}>
-              NITRO MAYHEM
-            </span>
-            <span
-              style={{
-                background: isMultiplayer ? 'rgba(0, 240, 255, 0.18)' : 'rgba(56, 189, 248, 0.2)',
-                color: isMultiplayer ? '#00F0FF' : '#38bdf8',
-                padding: '2px 8px',
-                borderRadius: 4,
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                letterSpacing: 0.5,
-              }}
-            >
-              {isMultiplayer ? 'MULTIPLAYER GP' : 'DAYLIGHT ALPINE PASS'}
-            </span>
-          </div>
-
-          {/* Lap Counter Badge */}
-          <div className="glass-panel" style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Flag size={15} color="#38bdf8" />
-            <span style={{ fontWeight: 900, fontSize: '0.92rem', color: '#fff' }}>
-              LAP {lap}/{totalLaps}
-            </span>
-          </div>
-
-          {/* Race Timer Badge */}
-          <div className="glass-panel" style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: 8, fontVariantNumeric: 'tabular-nums' }}>
-            <Clock size={15} color="#00FF88" />
-            <span style={{ fontWeight: 900, fontSize: '0.92rem', color: '#00FF88' }}>
-              {raceTimeFormatted}
-            </span>
-            {bestLapTimeFormatted && (
-              <span style={{ fontSize: '0.72rem', color: '#ffd700', marginLeft: 4, fontWeight: 700 }}>
-                BEST: {bestLapTimeFormatted}
-              </span>
-            )}
-          </div>
-
-          {/* Mobile Controller Connected Indicator */}
+      {/* Top Bar: Timing, Leaderboard, Camera, and Menu */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', width: '100%' }}>
+        {/* Left: Lap Count and Race Timing */}
+        <div style={{ display: 'flex', gap: 12 }}>
           <div
             className="glass-panel"
             style={{
-              padding: '6px 12px',
+              padding: '10px 18px',
+              borderRadius: 14,
               display: 'flex',
               alignItems: 'center',
-              gap: 8,
-              fontSize: '0.72rem',
-              color: '#00F0FF',
-              fontWeight: 700,
-              letterSpacing: 0.5,
+              gap: 14,
+              background: 'rgba(10, 14, 24, 0.85)',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
+              pointerEvents: 'auto',
             }}
           >
-            <span>📱 MOBILE CONTROLLER DRIVEN</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Flag size={18} color="var(--neon-cyan)" />
+              <div>
+                <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase' }}>
+                  LAP
+                </span>
+                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#fff', lineHeight: 1 }}>
+                  {currentLap} <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>/ {totalLaps}</span>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ width: 1, height: 28, background: 'rgba(255, 255, 255, 0.12)' }} />
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Clock size={18} color="#ffd700" />
+              <div>
+                <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase' }}>
+                  TIME
+                </span>
+                <div className="mono" style={{ fontSize: '1.15rem', fontWeight: 900, color: '#fff', lineHeight: 1 }}>
+                  {telemetry.raceTimeFormatted || '00:00.00'}
+                </div>
+              </div>
+            </div>
+
+            {telemetry.bestLapTimeFormatted && telemetry.bestLapTimeFormatted !== '--:--.--' && (
+              <>
+                <div style={{ width: 1, height: 28, background: 'rgba(255, 255, 255, 0.12)' }} />
+                <div>
+                  <span style={{ fontSize: '0.68rem', color: 'var(--neon-green)', fontWeight: 800, textTransform: 'uppercase' }}>
+                    BEST
+                  </span>
+                  <div className="mono" style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--neon-green)', lineHeight: 1 }}>
+                    {telemetry.bestLapTimeFormatted}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Center: View Controls (Multiplayer Only) */}
-        {isMultiplayer && (
-          <div
-            className="glass-panel"
-            style={{
-              padding: '4px 6px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              pointerEvents: 'auto',
-              borderRadius: 12,
-              background: 'rgba(10, 15, 25, 0.85)',
-            }}
-          >
+        {/* Right Controls: Camera Mode Switcher, Split Screen Toggle, and Pause */}
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', pointerEvents: 'auto' }}>
+          {/* Camera Mode Toggle Button */}
+          {onChangeCameraMode && (
             <button
-              onClick={() => onChangeViewMode?.('shared')}
-              className="arcade-btn arcade-btn-secondary"
-              style={{
-                padding: '6px 14px',
-                fontSize: '0.78rem',
-                fontWeight: 800,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                background: currentViewMode === 'shared' ? 'rgba(0, 240, 255, 0.25)' : 'transparent',
-                borderColor: currentViewMode === 'shared' ? '#00F0FF' : 'transparent',
-                color: currentViewMode === 'shared' ? '#00F0FF' : '#94a3b8',
+              onClick={() => {
+                const nextMode = cameraMode === 'chase' ? 'hood' : cameraMode === 'hood' ? 'bumper' : 'chase';
+                onChangeCameraMode(nextMode);
               }}
-              title="Full Screen Shared Arcade View (Console party style)"
-            >
-              <Video size={14} /> Shared Screen
-            </button>
-            <button
-              onClick={() => onChangeViewMode?.('horizontal')}
-              className="arcade-btn arcade-btn-secondary"
-              style={{
-                padding: '6px 12px',
-                fontSize: '0.75rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                background: currentViewMode === 'horizontal' ? 'rgba(0, 240, 255, 0.25)' : 'transparent',
-                borderColor: currentViewMode === 'horizontal' ? '#00F0FF' : 'transparent',
-                color: currentViewMode === 'horizontal' ? '#00F0FF' : '#94a3b8',
-              }}
-              title="Split View: Top / Bottom"
-            >
-              <Rows size={13} /> Split T/B
-            </button>
-            <button
-              onClick={() => onChangeViewMode?.('vertical')}
-              className="arcade-btn arcade-btn-secondary"
-              style={{
-                padding: '6px 12px',
-                fontSize: '0.75rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                background: currentViewMode === 'vertical' ? 'rgba(0, 240, 255, 0.25)' : 'transparent',
-                borderColor: currentViewMode === 'vertical' ? '#00F0FF' : 'transparent',
-                color: currentViewMode === 'vertical' ? '#00F0FF' : '#94a3b8',
-              }}
-              title="Split View: Left / Right"
-            >
-              <Columns size={13} /> Split L/R
-            </button>
-          </div>
-        )}
-
-        {/* Right Controls & Diagnostics */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
-          <button
-            onClick={() => setShowDiag((prev) => !prev)}
-            className="arcade-btn arcade-btn-secondary"
-            style={{ padding: '8px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 6 }}
-            title="Toggle Diagnostics"
-          >
-            <Activity size={13} color="#ff8833" /> {showDiag ? 'Hide' : 'FPS: ' + fps}
-          </button>
-
-          <button
-            onClick={handleToggleFullscreen}
-            className="arcade-btn arcade-btn-secondary"
-            style={{ padding: '8px 12px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: 6 }}
-            title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-          >
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />} {isFullscreen ? 'Window' : 'Full'}
-          </button>
-
-          <button
-            onClick={onTogglePause}
-            className="arcade-btn arcade-btn-secondary"
-            style={{ padding: '8px 14px', fontSize: '0.8rem', fontWeight: 700 }}
-          >
-            {isPaused ? 'Resume' : 'Pause'}
-          </button>
-
-          {onExitToLobby && (
-            <button
-              onClick={onExitToLobby}
+              title="Change Camera View (C)"
               className="arcade-btn arcade-btn-secondary"
               style={{
                 padding: '8px 14px',
-                fontSize: '0.8rem',
-                fontWeight: 700,
+                borderRadius: 12,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 5,
-                borderColor: 'rgba(255, 51, 102, 0.45)',
-                color: '#FF3366',
-                background: 'rgba(255, 51, 102, 0.08)',
+                gap: 6,
+                fontSize: '0.82rem',
+                fontWeight: 800,
+                background: 'rgba(10, 14, 24, 0.85)',
+                border: '1px solid rgba(255, 255, 255, 0.2)',
               }}
-              title="Exit to Lobby"
             >
-              <LogOut size={13} /> Exit
+              <Camera size={15} color="var(--neon-cyan)" />
+              <span style={{ textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                {cameraMode}
+              </span>
             </button>
           )}
+
+          {/* Party Multiplayer View Toggle */}
+          {isMultiplayer && onChangeViewMode && (
+            <div style={{ display: 'flex', gap: 4, background: 'rgba(10, 14, 24, 0.85)', padding: 3, borderRadius: 12, border: '1px solid rgba(255, 255, 255, 0.2)' }}>
+              <button
+                onClick={() => onChangeViewMode('shared')}
+                title="Shared Screen Mode"
+                style={{
+                  background: viewMode === 'shared' ? 'var(--neon-cyan)' : 'transparent',
+                  color: viewMode === 'shared' ? '#000' : 'var(--text-muted)',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  cursor: 'pointer',
+                  fontWeight: 800,
+                  fontSize: '0.75rem',
+                }}
+              >
+                SHARED
+              </button>
+              <button
+                onClick={() => onChangeViewMode('split')}
+                title="Split Screen Mode"
+                style={{
+                  background: viewMode !== 'shared' ? 'var(--neon-cyan)' : 'transparent',
+                  color: viewMode !== 'shared' ? '#000' : 'var(--text-muted)',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                  cursor: 'pointer',
+                  fontWeight: 800,
+                  fontSize: '0.75rem',
+                }}
+              >
+                SPLIT
+              </button>
+            </div>
+          )}
+
+          {/* Pause / Menu Button */}
+          <button
+            onClick={onTogglePause}
+            className="arcade-btn arcade-btn-secondary"
+            style={{
+              padding: '8px 14px',
+              borderRadius: 12,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              fontSize: '0.82rem',
+              fontWeight: 800,
+              background: 'rgba(10, 14, 24, 0.85)',
+              border: '1px solid rgba(255, 255, 255, 0.2)',
+            }}
+          >
+            MENU
+          </button>
         </div>
       </div>
 
-      {/* Diagnostics Panel (Collapsible) */}
-      {showDiag && (
-        <div
-          className="glass-panel"
-          style={{
-            position: 'absolute',
-            top: 72,
-            right: 24,
-            padding: '12px 18px',
-            fontSize: '0.78rem',
-            color: '#a0aec0',
-            fontFamily: 'monospace',
-            pointerEvents: 'auto',
-            border: '1px solid rgba(255, 120, 50, 0.4)',
-            zIndex: 30,
-          }}
-        >
-          <div style={{ color: '#ff8833', fontWeight: 700, marginBottom: 4 }}>CANYON MULTIPLAYER STATS</div>
-          <div>FPS: <span style={{ color: fps >= 55 ? '#00FF88' : '#FFCC00' }}>{fps}</span></div>
-          <div>Draw Calls: <span style={{ color: '#fff' }}>{drawCalls}</span></div>
-          <div>Triangles: <span style={{ color: '#fff' }}>{triangles.toLocaleString()}</span></div>
-          <div>View Mode: <span style={{ color: '#00F0FF' }}>{currentViewMode.toUpperCase()}</span></div>
-          <div>Active Players: <span style={{ color: '#00FF88' }}>{playersTelem.length || 1}</span></div>
-        </div>
-      )}
+      {/* Center: Race Countdown, Drift Score Banner, or Race Finish */}
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', pointerEvents: 'none' }}>
+        {/* Countdown */}
+        {countdown && (
+          <div
+            style={{
+              fontSize: 'clamp(5rem, 12vw, 8rem)',
+              fontWeight: 900,
+              fontStyle: 'italic',
+              color: countdown === 'GO!' ? 'var(--neon-green)' : '#ffffff',
+              textShadow: countdown === 'GO!'
+                ? '0 0 50px rgba(0, 255, 128, 0.8), 0 0 100px rgba(0, 255, 128, 0.5)'
+                : '0 0 40px rgba(255, 255, 255, 0.7)',
+              letterSpacing: 4,
+              animation: 'countdownPop 0.5s cubic-bezier(0.16, 1, 0.3, 1)',
+            }}
+          >
+            {countdown}
+            <style>{`
+              @keyframes countdownPop {
+                0% { transform: scale(0.6); opacity: 0; }
+                50% { transform: scale(1.15); opacity: 1; }
+                100% { transform: scale(1); opacity: 1; }
+              }
+            `}</style>
+          </div>
+        )}
 
-      {/* Bottom HUD: Player Gauges & Minimap */}
-      {isMultiplayer && currentViewMode === 'vertical' ? (
-        /* MULTIPLAYER VERTICAL SPLIT SCREEN HUD (Left Half: P1 | Right Half: P2) */
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', width: '100%', zIndex: 20 }}>
-          {/* Left Viewport Gauge: Player 1 */}
-          <PlayerGaugeCard p={p1} isCompact={true} />
+        {/* Drift Score Readout */}
+        {isDrifting && driftScore > 0 && !countdown && (
+          <div
+            style={{
+              background: 'rgba(10, 14, 24, 0.85)',
+              border: '2px solid #ff7a22',
+              boxShadow: '0 0 25px rgba(255, 122, 34, 0.5)',
+              borderRadius: 20,
+              padding: '8px 24px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              animation: 'driftPop 0.2s ease-out',
+            }}
+          >
+            <span style={{ fontSize: '1.1rem', fontWeight: 900, color: '#ff7a22', letterSpacing: 1 }}>
+              DRIFT
+            </span>
+            <span className="mono" style={{ fontSize: '1.6rem', fontWeight: 900, color: '#fff' }}>
+              +{driftScore}
+            </span>
+            {driftMultiplier > 1.0 && (
+              <span
+                style={{
+                  fontSize: '0.85rem',
+                  fontWeight: 900,
+                  color: '#ffd700',
+                  padding: '2px 8px',
+                  borderRadius: 6,
+                  background: 'rgba(255, 215, 0, 0.18)',
+                }}
+              >
+                {driftMultiplier}X
+              </span>
+            )}
+            <style>{`
+              @keyframes driftPop {
+                0% { transform: scale(0.9); }
+                100% { transform: scale(1); }
+              }
+            `}</style>
+          </div>
+        )}
 
-          {/* Center Minimap Radar */}
+        {/* Finished Banner */}
+        {raceState === 'FINISHED' && (
           <div
             className="glass-panel"
             style={{
-              padding: '10px 14px',
-              borderRadius: '18px',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              background: 'rgba(10, 15, 24, 0.88)',
-              boxShadow: '0 10px 30px rgba(0, 0, 0, 0.65)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 6,
+              padding: '24px 44px',
+              borderRadius: 24,
+              textAlign: 'center',
+              border: '2px solid #ffd700',
+              boxShadow: '0 0 50px rgba(255, 215, 0, 0.4)',
+              background: 'rgba(10, 14, 24, 0.95)',
               pointerEvents: 'auto',
-              marginBottom: 0,
             }}
           >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                width: '100%',
-                fontSize: '0.7rem',
-                fontWeight: 800,
-                letterSpacing: 0.8,
-                gap: 12,
-              }}
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: '#00F0FF' }}>
-                <MapPin size={12} color="#00F0FF" /> TRACK RADAR
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.68rem' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p1.color || '#FF0055' }}>
-                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: p1.color || '#FF0055' }} /> {p1.avatar} P1
-                </span>
-                {p2 && (
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p2.color || '#00F0FF' }}>
-                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: p2.color || '#00F0FF' }} /> {p2.avatar} P2
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div
-              style={{
-                width: 140,
-                height: 140,
-                background: 'radial-gradient(circle, rgba(0, 240, 255, 0.05) 0%, rgba(0, 0, 0, 0.5) 100%)',
-                borderRadius: 12,
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'hidden',
-              }}
-            >
-              <svg width="136" height="136" viewBox="0 0 160 160" style={{ overflow: 'visible' }}>
-                {svgPoints && (
-                  <polyline
-                    points={svgPoints}
-                    fill="none"
-                    stroke="rgba(0, 240, 255, 0.15)"
-                    strokeWidth="8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-                {svgPoints && (
-                  <polyline
-                    points={svgPoints}
-                    fill="none"
-                    stroke="rgba(255, 255, 255, 0.45)"
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-                {startPoint && (
-                  <circle cx={startPoint.x} cy={startPoint.y} r="3.5" fill="#ffd700" stroke="#fff" strokeWidth="1" />
-                )}
-                {/* Render All Player Dots with exact colors */}
-                {minimap?.players ? (
-                  minimap.players.map((mp, mIdx) => (
-                    <g key={mp.id || mIdx} transform={`translate(${mp.x}, ${mp.y})`}>
-                      <circle r="8" fill={mp.color || '#3b82f6'} fillOpacity="0.35" />
-                      <circle r="4.5" fill={mp.color || '#3b82f6'} stroke="#ffffff" strokeWidth="1.5" />
-                    </g>
-                  ))
-                ) : (
-                  minimap?.player && (
-                    <g transform={`translate(${minimap.player.x}, ${minimap.player.y})`}>
-                      <circle r="9" fill="rgba(0, 255, 136, 0.35)" />
-                      <circle r="5" fill="#00FF88" stroke="#ffffff" strokeWidth="1.5" />
-                    </g>
-                  )
-                )}
-              </svg>
+            <Trophy size={48} color="#ffd700" style={{ margin: '0 auto 12px' }} />
+            <h2 style={{ fontSize: '2.4rem', fontWeight: 900, color: '#fff', marginBottom: 6 }}>
+              RACE FINISHED!
+            </h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '1.05rem', marginBottom: 20 }}>
+              Final Position: <strong style={{ color: racePosition === 1 ? '#ffd700' : 'var(--neon-cyan)' }}>
+                {racePosition === 1 ? '1ST PLACE' : `${racePosition}TH PLACE`}
+              </strong>
+            </p>
+            <div style={{ display: 'flex', gap: 12, justifyContent: 'center' }}>
+              <button onClick={onRestartRace} className="arcade-btn arcade-btn-primary">
+                <RotateCcw size={16} /> Race Again
+              </button>
+              {onExitToLobby && (
+                <button onClick={onExitToLobby} className="arcade-btn arcade-btn-secondary">
+                  Back to Lobby
+                </button>
+              )}
             </div>
           </div>
+        )}
+      </div>
 
-          {/* Right Viewport Gauge: Player 2 */}
-          {p2 && <PlayerGaugeCard p={p2} isCompact={true} />}
+      {/* Bottom Section: Split Screen Multi-Cards OR Master Forza Cockpit Cluster */}
+      {isSplitActive ? (
+        /* Split Screen Multiple Viewport HUD Cards */
+        <div style={{ display: 'grid', gridTemplateColumns: `repeat(${playersTelem.length}, 1fr)`, gap: 16 }}>
+          {playersTelem.map((p) => (
+            <ViewportHUDCard key={p.id} p={p} isMini={playersTelem.length > 2} />
+          ))}
         </div>
       ) : (
-        /* SINGLE SCREEN / HORIZONTAL SPLIT / SHARED CHASE HUD */
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', width: '100%', zIndex: 20 }}>
-          {/* Left: Dynamic Track Minimap Radar */}
+        /* Single Screen / Shared Party Screen Speedometer Cluster */
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', width: '100%' }}>
+          {/* Left: Position & Leaderboard Preview */}
           <div
             className="glass-panel"
             style={{
-              padding: '12px 16px',
-              borderRadius: '20px',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
-              background: 'rgba(10, 15, 24, 0.85)',
-              boxShadow: '0 10px 30px rgba(0, 0, 0, 0.55)',
+              padding: '12px 20px',
+              borderRadius: 18,
+              background: 'rgba(10, 14, 24, 0.85)',
+              border: '1px solid rgba(255, 255, 255, 0.15)',
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
-              gap: 8,
+              gap: 16,
               pointerEvents: 'auto',
             }}
           >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                width: '100%',
-                fontSize: '0.72rem',
-                fontWeight: 800,
-                letterSpacing: 1,
-              }}
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#00F0FF' }}>
-                <MapPin size={13} color="#00F0FF" /> TRACK RADAR
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.68rem' }}>
-                {isMultiplayer ? (
-                  <>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p1.color || '#FF0055' }}>
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: p1.color || '#FF0055' }} /> {p1.avatar} P1
-                    </span>
-                    {p2 && (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p2.color || '#00F0FF' }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: p2.color || '#00F0FF' }} /> {p2.avatar} P2
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: p1.color || '#FF0055' }}>
-                      <span style={{ width: 6, height: 6, borderRadius: '50%', background: p1.color || '#FF0055' }} /> {p1.avatar} P1
-                    </span>
-                    {minimap?.rival && (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 3, color: '#f5b820' }}>
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f5b820' }} /> ⚡ RIVAL
-                      </span>
-                    )}
-                  </div>
-                )}
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', fontWeight: 800, textTransform: 'uppercase' }}>
+                POS
+              </div>
+              <div
+                style={{
+                  fontSize: '2.4rem',
+                  fontWeight: 900,
+                  lineHeight: 1,
+                  color: racePosition === 1 ? '#ffd700' : '#fff',
+                }}
+              >
+                {racePosition}
+                <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                  /{playersTelem.length || 1}
+                </span>
               </div>
             </div>
 
-            <div
-              style={{
-                width: 156,
-                height: 156,
-                background: 'radial-gradient(circle, rgba(0, 240, 255, 0.05) 0%, rgba(0, 0, 0, 0.45) 100%)',
-                borderRadius: 14,
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                overflow: 'hidden',
-              }}
-            >
-              <svg width="152" height="152" viewBox="0 0 160 160" style={{ overflow: 'visible' }}>
-                {svgPoints && (
-                  <polyline
-                    points={svgPoints}
-                    fill="none"
-                    stroke="rgba(0, 240, 255, 0.15)"
-                    strokeWidth="8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-                {svgPoints && (
-                  <polyline
-                    points={svgPoints}
-                    fill="none"
-                    stroke="rgba(255, 255, 255, 0.45)"
-                    strokeWidth="3.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-                {startPoint && (
-                  <circle cx={startPoint.x} cy={startPoint.y} r="3.5" fill="#ffd700" stroke="#fff" strokeWidth="1" />
-                )}
-                {isMultiplayer && minimap?.players ? (
-                  minimap.players.map((mp, mIdx) => (
-                    <g key={mp.id || mIdx} transform={`translate(${mp.x}, ${mp.y})`}>
-                      <circle r="8" fill={mp.color || '#3b82f6'} fillOpacity="0.35" />
-                      <circle r="4.5" fill={mp.color || '#3b82f6'} stroke="#ffffff" strokeWidth="1.5" />
-                    </g>
-                  ))
-                ) : (
-                  <>
-                    {minimap?.rival && (
-                      <g transform={`translate(${minimap.rival.x}, ${minimap.rival.y})`}>
-                        <circle r="8" fill="rgba(245, 184, 32, 0.35)" />
-                        <circle r="4.5" fill="#f5b820" stroke="#ffffff" strokeWidth="1.5" />
-                      </g>
-                    )}
-                    {minimap?.player && (
-                      <g transform={`translate(${minimap.player.x}, ${minimap.player.y})`}>
-                        <circle r="9" fill="rgba(0, 255, 136, 0.35)" />
-                        <circle r="5" fill="#00FF88" stroke="#ffffff" strokeWidth="1.5" />
-                      </g>
-                    )}
-                  </>
-                )}
-              </svg>
+            <div style={{ width: 1, height: 36, background: 'rgba(255, 255, 255, 0.12)' }} />
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {playersTelem.slice(0, 3).map((p) => (
+                <div key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.8rem' }}>
+                  <span style={{ fontWeight: 800, color: p.racePosition === 1 ? '#ffd700' : '#cbd5e1', minWidth: 20 }}>
+                    {p.racePosition}.
+                  </span>
+                  <span style={{ color: p.color, fontWeight: 700, maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {p.name}
+                  </span>
+                  <span style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>
+                    {p.speedKmh} km/h
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
 
-          {/* Right: Player Gauge Cards */}
-          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-end' }}>
-            <PlayerGaugeCard p={p1} isCompact={false} />
-            {isMultiplayer && p2 && <PlayerGaugeCard p={p2} isCompact={false} />}
+          {/* Center: Real-time Steering Input Telemetry Gauge */}
+          <div
+            className="glass-panel"
+            style={{
+              padding: '10px 22px',
+              borderRadius: 18,
+              background: 'rgba(10, 14, 24, 0.85)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 5,
+              minWidth: 200,
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+              pointerEvents: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', fontSize: '0.66rem', fontWeight: 900, letterSpacing: 0.8 }}>
+              <span style={{ color: 'var(--text-muted)' }}>STEER TELEMETRY</span>
+              <span
+                style={{
+                  color: Math.abs(steerInputVal) > 0.04 ? playerColor : '#94a3b8',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {Math.abs(steerInputVal) <= 0.04
+                  ? 'CENTERED'
+                  : steerInputVal > 0
+                  ? `RIGHT ${Math.round(steerInputVal * 100)}%`
+                  : `LEFT ${Math.round(Math.abs(steerInputVal) * 100)}%`}
+              </span>
+            </div>
+            {/* Horizontal Track with Center Marker */}
+            <div
+              style={{
+                width: '100%',
+                height: 10,
+                borderRadius: 5,
+                background: 'rgba(255, 255, 255, 0.08)',
+                position: 'relative',
+                overflow: 'hidden',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+              }}
+            >
+              {/* Center Line Marker */}
+              <div
+                style={{
+                  position: 'absolute',
+                  left: '50%',
+                  top: 0,
+                  bottom: 0,
+                  width: 2,
+                  marginLeft: -1,
+                  background: 'rgba(255, 255, 255, 0.4)',
+                  zIndex: 3,
+                }}
+              />
+              {/* Deflection Fill Bar */}
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  left: steerInputVal >= 0 ? '50%' : `${50 + steerInputVal * 50}%`,
+                  width: `${Math.abs(steerInputVal) * 50}%`,
+                  background: steerInputVal > 0
+                    ? `linear-gradient(90deg, ${playerColor}88, ${playerColor})`
+                    : `linear-gradient(270deg, ${playerColor}88, ${playerColor})`,
+                  boxShadow: `0 0 12px ${playerColor}`,
+                  borderRadius: 2,
+                  transition: 'all 0.04s ease-out',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Right: Modern Forza Horizon Speedometer Cluster */}
+          <div
+            className="glass-panel"
+            style={{
+              padding: '16px 28px',
+              borderRadius: 24,
+              background: 'rgba(10, 14, 24, 0.88)',
+              border: isNitroActive
+                ? `2px solid ${playerColor}`
+                : isDrifting
+                ? '2px solid #ff7a22'
+                : '1px solid rgba(255, 255, 255, 0.16)',
+              boxShadow: isNitroActive
+                ? `0 0 35px ${playerColor}66`
+                : isDrifting
+                ? '0 0 30px rgba(255, 122, 34, 0.4)'
+                : '0 8px 32px rgba(0, 0, 0, 0.5)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-end',
+              minWidth: 220,
+              pointerEvents: 'auto',
+            }}
+          >
+            {/* Gear & Status Tag */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+              <span
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 900,
+                  letterSpacing: 1,
+                  padding: '2px 8px',
+                  borderRadius: 6,
+                  background: isNitroActive
+                    ? playerColor
+                    : isReversing
+                    ? '#ff0055'
+                    : 'rgba(255, 255, 255, 0.1)',
+                  color: isNitroActive ? '#000' : '#fff',
+                }}
+              >
+                {gearText}
+              </span>
+            </div>
+
+            {/* Huge Digital Speed Readout */}
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+              <span
+                style={{
+                  fontSize: '4.6rem',
+                  fontWeight: 900,
+                  lineHeight: 0.95,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: isNitroActive ? playerColor : isDrifting ? '#ffba42' : '#ffffff',
+                  textShadow: isNitroActive
+                    ? `0 0 25px ${playerColor}`
+                    : '0 4px 16px rgba(0, 0, 0, 0.6)',
+                }}
+              >
+                {speed}
+              </span>
+              <span style={{ fontSize: '1.05rem', fontWeight: 900, color: 'var(--text-muted)' }}>
+                KM/H
+              </span>
+            </div>
+
+            {/* Horizontal Nitro Meter */}
+            <div style={{ width: '100%', marginTop: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <span style={{ fontSize: '0.68rem', fontWeight: 900, color: 'var(--neon-cyan)', letterSpacing: 1, display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <Zap size={12} color="var(--neon-cyan)" /> NITRO
+                </span>
+                <span className="mono" style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--text-muted)' }}>
+                  {nitro}%
+                </span>
+              </div>
+              <div
+                style={{
+                  width: '100%',
+                  height: 6,
+                  borderRadius: 3,
+                  background: 'rgba(255, 255, 255, 0.12)',
+                  overflow: 'hidden',
+                  position: 'relative',
+                }}
+              >
+                {/* 25% lockout marker */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '25%',
+                    top: 0,
+                    bottom: 0,
+                    width: 2,
+                    background: 'rgba(255, 255, 255, 0.3)',
+                    zIndex: 2,
+                  }}
+                />
+                <div
+                  style={{
+                    width: `${nitro}%`,
+                    height: '100%',
+                    background: isNitroActive
+                      ? '#ffffff'
+                      : nitro < 25
+                      ? '#ff4444'
+                      : 'linear-gradient(90deg, #00F0FF, #0088ff)',
+                    boxShadow: isNitroActive ? '0 0 10px #fff' : 'none',
+                    transition: 'width 0.1s linear',
+                  }}
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Pause Modal Overlay */}
+      {/* Pause Menu Modal Overlay */}
       {isPaused && (
         <div
           style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            background: 'rgba(15, 8, 8, 0.85)',
-            backdropFilter: 'blur(8px)',
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(5, 8, 16, 0.88)',
+            backdropFilter: 'blur(10px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            zIndex: 50,
             pointerEvents: 'auto',
-            zIndex: 60,
           }}
         >
           <div
             className="glass-panel"
             style={{
-              padding: '36px 44px',
-              borderRadius: 24,
-              textAlign: 'center',
               maxWidth: 420,
-              width: '90%',
-              border: '2px solid rgba(255, 120, 50, 0.4)',
-              boxShadow: '0 10px 40px rgba(255, 120, 50, 0.25)',
+              width: '100%',
+              padding: 36,
+              borderRadius: 24,
+              border: '2px solid var(--neon-cyan)',
+              boxShadow: '0 20px 60px rgba(0, 0, 0, 0.8), 0 0 35px rgba(0, 240, 255, 0.25)',
+              textAlign: 'center',
             }}
           >
-            <h2 style={{ fontSize: '1.8rem', fontWeight: 900, color: '#fff', marginBottom: 8, letterSpacing: 1.5 }}>
-              RACE PAUSED
+            <h2 style={{ fontSize: '2.0rem', fontWeight: 900, marginBottom: 8, letterSpacing: 1 }}>
+              GAME PAUSED
             </h2>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginBottom: 28 }}>
-              {isMultiplayer ? 'Nitro Mayhem — 2-Player Grand Prix' : 'Nitro Mayhem — Canyon Drift Pass'}
+              PlayPal Nitro — Canyon Drift
             </p>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <button
                 onClick={onTogglePause}
                 className="arcade-btn arcade-btn-primary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  padding: '14px',
-                  fontSize: '1rem',
-                  fontWeight: 800,
-                  background: 'linear-gradient(135deg, #ff7a22, #ea580c)',
-                }}
+                style={{ width: '100%', justifyContent: 'center' }}
               >
                 <Play size={18} /> Resume Race
               </button>
@@ -1031,216 +767,36 @@ export default function NitroHUD({
                   onTogglePause();
                 }}
                 className="arcade-btn arcade-btn-secondary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  padding: '12px',
-                }}
+                style={{ width: '100%', justifyContent: 'center' }}
               >
-                <RotateCcw size={16} /> Restart Track
+                <RotateCcw size={18} /> Reset Car on Road (R)
               </button>
 
-              {onExitToLobby && (
-                <button
-                  onClick={onExitToLobby}
-                  className="arcade-btn arcade-btn-secondary"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                    padding: '12px',
-                    borderColor: 'rgba(255, 51, 102, 0.4)',
-                    color: '#FF3366',
-                  }}
-                >
-                  <LogOut size={16} /> Exit to Lobby
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 3-2-1-GO Countdown Overlay */}
-      {countdown && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '40%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            pointerEvents: 'none',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 50,
-          }}
-        >
-          <div
-            style={{
-              fontSize: countdown === 'GO!' ? '6.5rem' : '7.5rem',
-              fontWeight: 900,
-              color: countdown === 'GO!' ? '#00FF88' : '#FFD700',
-              textShadow:
-                countdown === 'GO!'
-                  ? '0 0 40px #00FF88, 0 0 80px rgba(0, 255, 136, 0.6)'
-                  : '0 0 40px #FFD700, 0 0 80px rgba(255, 120, 0, 0.6)',
-              letterSpacing: 4,
-              lineHeight: 1,
-            }}
-          >
-            {countdown}
-          </div>
-          <div
-            style={{
-              fontSize: '1.1rem',
-              fontWeight: 800,
-              color: '#fff',
-              letterSpacing: 2,
-              marginTop: 12,
-              textShadow: '0 2px 10px rgba(0,0,0,0.8)',
-            }}
-          >
-            {countdown === 'GO!' ? 'RACE STARTED!' : 'GET READY'}
-          </div>
-        </div>
-      )}
-
-      {/* Race Finish Screen Overlay */}
-      {raceState === 'FINISHED' && (
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            background: 'rgba(10, 5, 5, 0.88)',
-            backdropFilter: 'blur(10px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'auto',
-            zIndex: 60,
-          }}
-        >
-          <div
-            className="glass-panel"
-            style={{
-              padding: '40px 48px',
-              borderRadius: 24,
-              textAlign: 'center',
-              maxWidth: 520,
-              width: '90%',
-              border: '2px solid #ffd700',
-              boxShadow: '0 0 50px rgba(255, 215, 0, 0.35)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
-              <Trophy size={58} color="#ffd700" />
-            </div>
-
-            <h2
-              style={{
-                fontSize: '2.4rem',
-                fontWeight: 900,
-                color: '#ffd700',
-                marginBottom: 6,
-                letterSpacing: 2,
-              }}
-            >
-              {isMultiplayer ? `${winner.avatar || '👑'} ${winner.name?.toUpperCase() || 'PLAYER 1'} WINS!` : 'VICTORY!'}
-            </h2>
-
-            <p style={{ color: 'var(--text-muted)', fontSize: '0.95rem', marginBottom: 24 }}>
-              {isMultiplayer
-                ? `${winner.name} took the checkered flag in 1st place!`
-                : 'You dominated the canyon pass in 1st place!'}
-            </p>
-
-            {/* Results Grid */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: 12,
-                marginBottom: 28,
-              }}
-            >
-              <div className="glass-panel" style={{ padding: '12px', textAlign: 'center' }}>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-                  WINNER TIME
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#00FF88', marginTop: 4 }}>
-                  {raceTimeFormatted}
-                </div>
-              </div>
-
-              <div className="glass-panel" style={{ padding: '12px', textAlign: 'center' }}>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-                  BEST LAP
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#38bdf8', marginTop: 4 }}>
-                  {winner.bestLapTimeFormatted || bestLapTimeFormatted || '--:--.--'}
-                </div>
-              </div>
-
-              <div className="glass-panel" style={{ padding: '12px', textAlign: 'center' }}>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-                  CHAMPION
-                </div>
-                <div style={{ fontSize: '1.15rem', fontWeight: 900, color: winner.color || '#ffd700', marginTop: 4 }}>
-                  {winner.name}
-                </div>
-              </div>
-
-              <div className="glass-panel" style={{ padding: '12px', textAlign: 'center' }}>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>
-                  DRIFT SCORE
-                </div>
-                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#ff7a22', marginTop: 4 }}>
-                  {(winner.driftScore || driftScore).toLocaleString()}
-                </div>
-              </div>
-            </div>
-
-            {/* Actions */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <button
-                onClick={onRestartRace}
-                className="arcade-btn arcade-btn-primary"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  padding: '14px',
-                  fontSize: '1rem',
-                  fontWeight: 800,
-                  background: 'linear-gradient(135deg, #ff7a22, #ea580c)',
+                onClick={() => {
+                  onRestartRace();
+                  onTogglePause();
                 }}
+                className="arcade-btn arcade-btn-secondary"
+                style={{ width: '100%', justifyContent: 'center' }}
               >
-                <RotateCcw size={18} /> Rematch / Restart Race
+                <Flag size={18} /> Restart Race
               </button>
 
               {onExitToLobby && (
                 <button
                   onClick={onExitToLobby}
-                  className="arcade-btn arcade-btn-secondary"
+                  className="arcade-btn"
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
+                    width: '100%',
                     justifyContent: 'center',
-                    gap: 8,
-                    padding: '12px',
-                    borderColor: 'rgba(255, 255, 255, 0.2)',
+                    background: 'rgba(255, 51, 102, 0.15)',
+                    border: '1px solid var(--neon-pink)',
+                    color: 'var(--neon-pink)',
+                    marginTop: 8,
                   }}
                 >
-                  <LogOut size={16} /> Back to Lobby
+                  <LogOut size={18} /> Return to Lobby
                 </button>
               )}
             </div>
