@@ -1,8 +1,10 @@
 import { io } from 'socket.io-client';
 
+const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
 const socketUrl =
   import.meta.env.VITE_SOCKET_URL ||
   (typeof window !== 'undefined' &&
+  !isHttps &&
   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
     ? `http://${window.location.hostname}:3001`
     : undefined);

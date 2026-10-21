@@ -158,8 +158,8 @@ export class Vehicle {
     // 3. Process Steering (Speed-dependent responsiveness for straight-line stability)
     const speedRatio = Math.min(1.0, Math.abs(this.speed) / this.MAX_SPEED);
     const dynamicSteerLimit = this.MAX_STEER * THREE.MathUtils.lerp(1.0, 0.72, speedRatio);
-    // Steering right (input.steer > 0) creates positive targetSteer (heading increases towards +X)
-    const targetSteer = input.steer * dynamicSteerLimit;
+    // Invert sign so positive steer input (+X: right arrow, right stick, tilt right) steers the vehicle to the right
+    const targetSteer = -input.steer * dynamicSteerLimit;
     const steerLerp = 1 - Math.pow(1 - 0.28, dt * 60);
     this.steeringAngle += (targetSteer - this.steeringAngle) * steerLerp;
 

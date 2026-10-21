@@ -17,11 +17,12 @@ import {
 
 export default function NitroController({ socket, player }) {
   // Steer control mode: 'stick' (DualSense thumbstick), 'buttons' (◄ / ► paddles), or 'tilt' (gyroscope)
+  // Steer control mode: default 'tilt' (gyroscope), or 'stick' / 'buttons'
   const [steerMode, setSteerMode] = useState(() => {
     try {
-      return localStorage.getItem('nitro_steer_mode') || 'stick';
+      return localStorage.getItem('nitro_steer_mode') || 'tilt';
     } catch {
-      return 'stick';
+      return 'tilt';
     }
   });
 
@@ -29,6 +30,19 @@ export default function NitroController({ socket, player }) {
   const [currentTiltAngle, setCurrentTiltAngle] = useState(0);
   const [tiltActive, setTiltActive] = useState(false);
   const [tiltError, setTiltError] = useState(null);
+  const [isSecureContext, setIsSecureContext] = useState(
+    typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true
+  );
+  const [permissionState, setPermissionState] = useState(() => {
+    if (typeof window === 'undefined') return 'granted';
+    if (
+      typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function'
+    ) {
+      return 'needs_permission';
+    }
+    return 'granted';
+  });
 
   const [isDriveHeld, setIsDriveHeld] = useState(false);
   const [isBrakeHeld, setIsBrakeHeld] = useState(false);
@@ -45,12 +59,22 @@ export default function NitroController({ socket, player }) {
   const heldButtonsRef = useRef(new Set());
   const lastJoystickSent = useRef({ x: 0, y: 0, time: 0 });
   const lastSendRef = useRef(0);
-  const calibrationOffsetRef = useRef(0);
+  const calibrationOffsetRef = useRef(0); // 0 by default: horizontal level is 0° center!
   const rawAngleRef = useRef(0);
+  const smoothedAngleRef = useRef(0);
   const lastSensorEventTimeRef = useRef(0);
   const isTouchSteeringRef = useRef(false);
 
   const playerColor = player?.color || '#00F0FF';
+
+  // Request Landscape mode lock
+  const lockLandscape = useCallback(async () => {
+    try {
+      if (typeof window !== 'undefined' && window.screen?.orientation?.lock) {
+        await window.screen.orientation.lock('landscape').catch(() => {});
+      }
+    } catch {}
+  }, []);
 
   // Haptic feedback
   const vibrate = (pattern) => {
@@ -115,7 +139,6 @@ export default function NitroController({ socket, player }) {
 
     setCurrentSteer(steerVal);
     vibrate(12);
-    socket.emit('controller:input', { type: 'JOYSTICK', x: steerVal, y: 0 });
     socket.emit('controller:input', { type: 'TILT_STEER', x: steerVal });
   }, [socket, steerLeftHeld, steerRightHeld]);
 
@@ -156,11 +179,20 @@ export default function NitroController({ socket, player }) {
     ) {
       try {
         const resOri = await DeviceOrientationEvent.requestPermission();
-        if (resOri === 'granted') granted = true;
+        if (resOri === 'granted') {
+          granted = true;
+          setPermissionState('granted');
+        } else {
+          setPermissionState('denied');
+        }
       } catch (err) {
         console.warn('iOS orientation permission error:', err);
       }
+    } else {
+      granted = true;
+      setPermissionState('granted');
     }
+
     if (
       typeof DeviceMotionEvent !== 'undefined' &&
       typeof DeviceMotionEvent.requestPermission === 'function'
@@ -168,22 +200,20 @@ export default function NitroController({ socket, player }) {
       try {
         const resMot = await DeviceMotionEvent.requestPermission();
         if (resMot === 'granted') granted = true;
-      } catch (err) {
-        console.warn('iOS motion permission error:', err);
-      }
+      } catch (err) {}
     }
     return granted;
   };
 
-  // Calibration for Tilt mode (sets resting phone angle to 0° and requests iOS permission)
+  // Calibration for Tilt mode (sets resting phone to true 0° horizontal center)
   const calibrateCenter = async () => {
     await requestMotionPermissions();
-    calibrationOffsetRef.current = rawAngleRef.current;
+    calibrationOffsetRef.current = 0; // True horizontal level is 0° center
+    smoothedAngleRef.current = 0;
     setCurrentTiltAngle(0);
     setCurrentSteer(0);
     vibrate(35);
     socket.emit('controller:input', { type: 'TILT_STEER', x: 0 });
-    socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
   };
 
   // Toggle Steering Mode
@@ -192,12 +222,11 @@ export default function NitroController({ socket, player }) {
       await requestMotionPermissions();
       setSteerMode('tilt');
       setTiltError(null);
+      calibrationOffsetRef.current = 0;
+      smoothedAngleRef.current = 0;
       try {
         localStorage.setItem('nitro_steer_mode', 'tilt');
       } catch {}
-      setTimeout(() => {
-        calibrationOffsetRef.current = rawAngleRef.current;
-      }, 150);
     } else {
       setSteerMode(mode);
       setTiltError(null);
@@ -210,6 +239,21 @@ export default function NitroController({ socket, player }) {
     }
     vibrate(20);
   };
+
+  // Auto-lock landscape and request permissions on first user gesture
+  useEffect(() => {
+    lockLandscape();
+    const handleGesture = () => {
+      lockLandscape();
+      requestMotionPermissions();
+    };
+    window.addEventListener('click', handleGesture, { once: true });
+    window.addEventListener('touchstart', handleGesture, { once: true });
+    return () => {
+      window.removeEventListener('click', handleGesture);
+      window.removeEventListener('touchstart', handleGesture);
+    };
+  }, [lockLandscape]);
 
   // Telemetry listener
   useEffect(() => {
@@ -245,6 +289,9 @@ export default function NitroController({ socket, player }) {
   useEffect(() => {
     const handleCheck = () => {
       setIsPortrait(window.innerHeight > window.innerWidth);
+      if (typeof window !== 'undefined') {
+        setIsSecureContext(Boolean(window.isSecureContext));
+      }
     };
     handleCheck();
     window.addEventListener('resize', handleCheck);
@@ -255,29 +302,34 @@ export default function NitroController({ socket, player }) {
     };
   }, []);
 
-  // Helper to apply steering from angle in degrees
+  // Helper to apply steering from angle in degrees (Horizontal level = 0° center)
   const applyTiltDegrees = useCallback((rawDeg) => {
     rawAngleRef.current = rawDeg;
+    // Horizontal level is 0° center
     const offsetAngle = rawDeg - calibrationOffsetRef.current;
-    const deadzone = 1.5;
-    const maxSteer = 24.0;
+
+    // Responsive low-pass smoothing to eliminate sensor noise & jitter
+    smoothedAngleRef.current += (offsetAngle - smoothedAngleRef.current) * 0.42;
+    const effAngle = smoothedAngleRef.current;
+
+    const deadzone = 1.0;
+    const maxSteer = 22.0;
 
     let steer = 0;
-    if (Math.abs(offsetAngle) > deadzone) {
-      const sign = Math.sign(offsetAngle);
-      const eff = Math.min(maxSteer, Math.max(-maxSteer, offsetAngle));
-      steer = sign * ((Math.abs(eff) - deadzone) / (maxSteer - deadzone));
+    if (Math.abs(effAngle) > deadzone) {
+      const sign = Math.sign(effAngle);
+      const eff = Math.min(maxSteer, Math.max(-maxSteer, Math.abs(effAngle)));
+      steer = sign * ((eff - deadzone) / (maxSteer - deadzone));
     }
     // Enforce range [-1.0, 1.0]
     steer = Math.max(-1, Math.min(1, steer));
 
-    setCurrentTiltAngle(Math.round(offsetAngle));
+    setCurrentTiltAngle(Math.round(effAngle));
     setCurrentSteer(Number(steer.toFixed(2)));
 
     const now = performance.now();
     if (now - lastSendRef.current >= 33) {
       lastSendRef.current = now;
-      socket.emit('controller:input', { type: 'JOYSTICK', x: steer, y: 0 });
       socket.emit('controller:input', { type: 'TILT_STEER', x: steer });
     }
   }, [socket]);
@@ -302,7 +354,9 @@ export default function NitroController({ socket, player }) {
 
       if (typeof e.gamma === 'number' && e.gamma !== null && typeof e.beta === 'number' && e.beta !== null) {
         if (isLandscape) {
-          // In landscape: steering tilt is along phone's beta axis
+          // In landscape (horizontal):
+          // Tilting right (right hand dips down) produces positive degrees -> steers right
+          // Tilting left (left hand dips down) produces negative degrees -> steers left
           if (orient === 90 || orient === -270) {
             tiltDeg = e.beta;
           } else if (orient === 270 || orient === -90) {
@@ -311,12 +365,12 @@ export default function NitroController({ socket, player }) {
             tiltDeg = e.beta;
           }
         } else {
-          // In portrait: steering tilt is roll (gamma axis)
+          // In portrait: tilting right dips right edge down (+gamma) -> steers right
           tiltDeg = e.gamma;
         }
       }
 
-      if (tiltDeg !== null) {
+      if (tiltDeg !== null && !isNaN(tiltDeg)) {
         lastSensorEventTimeRef.current = performance.now();
         setTiltActive(true);
         applyTiltDegrees(tiltDeg);
@@ -325,8 +379,8 @@ export default function NitroController({ socket, player }) {
 
     const handleDeviceMotion = (e) => {
       if (isTouchSteeringRef.current) return;
-      // If deviceorientation already updated within last 250ms, skip duplicate
-      if (performance.now() - lastSensorEventTimeRef.current < 250) return;
+      // If deviceorientation already updated within last 200ms, skip duplicate
+      if (performance.now() - lastSensorEventTimeRef.current < 200) return;
 
       const acc = e.accelerationIncludingGravity;
       if (!acc || (acc.x === null && acc.y === null)) return;
@@ -339,17 +393,22 @@ export default function NitroController({ socket, player }) {
 
       let gVal = 0;
       if (isLandscape) {
-        gVal = orient === 270 || orient === -90 ? -(acc.x ?? 0) : (acc.x ?? 0);
+        // Line between two hands in landscape is phone's Y axis
+        // Inverting so tilting left -> turns left, tilting right -> turns right
+        gVal = orient === 270 || orient === -90 ? (acc.y ?? 0) : -(acc.y ?? 0);
       } else {
-        gVal = acc.x ?? 0;
+        // Line between two hands in portrait is phone's X axis
+        gVal = -(acc.x ?? 0);
       }
 
       const ratio = Math.max(-1, Math.min(1, gVal / 9.8));
       const rawDeg = (Math.asin(ratio) * 180) / Math.PI;
 
-      lastSensorEventTimeRef.current = performance.now();
-      setTiltActive(true);
-      applyTiltDegrees(rawDeg);
+      if (!isNaN(rawDeg)) {
+        lastSensorEventTimeRef.current = performance.now();
+        setTiltActive(true);
+        applyTiltDegrees(rawDeg);
+      }
     };
 
     window.addEventListener('deviceorientation', handleDeviceOrientation, true);
@@ -359,7 +418,6 @@ export default function NitroController({ socket, player }) {
       window.removeEventListener('deviceorientation', handleDeviceOrientation, true);
       window.removeEventListener('devicemotion', handleDeviceMotion, true);
       socket.emit('controller:input', { type: 'TILT_STEER', x: 0 });
-      socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
       setCurrentSteer(0);
       setCurrentTiltAngle(0);
     };
@@ -380,7 +438,6 @@ export default function NitroController({ socket, player }) {
     setCurrentSteer(Number(steer.toFixed(2)));
     setCurrentTiltAngle(Math.round(steer * 24));
     vibrate(12);
-    socket.emit('controller:input', { type: 'JOYSTICK', x: steer, y: 0 });
     socket.emit('controller:input', { type: 'TILT_STEER', x: steer });
   };
 
@@ -397,7 +454,6 @@ export default function NitroController({ socket, player }) {
     const now = performance.now();
     if (now - lastSendRef.current >= 33) {
       lastSendRef.current = now;
-      socket.emit('controller:input', { type: 'JOYSTICK', x: steer, y: 0 });
       socket.emit('controller:input', { type: 'TILT_STEER', x: steer });
     }
   };
@@ -410,7 +466,6 @@ export default function NitroController({ socket, player }) {
     } catch {}
     setCurrentSteer(0);
     setCurrentTiltAngle(0);
-    socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
     socket.emit('controller:input', { type: 'TILT_STEER', x: 0 });
   };
 
@@ -425,7 +480,6 @@ export default function NitroController({ socket, player }) {
         prev.y = 0;
         prev.time = now;
         socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
-        socket.emit('controller:input', { type: 'TILT_STEER', x: 0 });
       }
       return;
     }
@@ -435,7 +489,6 @@ export default function NitroController({ socket, player }) {
       prev.y = y;
       prev.time = now;
       socket.emit('controller:input', { type: 'JOYSTICK', x, y });
-      socket.emit('controller:input', { type: 'TILT_STEER', x });
     }
   };
 
@@ -446,7 +499,6 @@ export default function NitroController({ socket, player }) {
     prev.y = 0;
     prev.time = performance.now();
     socket.emit('controller:input', { type: 'JOYSTICK', x: 0, y: 0 });
-    socket.emit('controller:input', { type: 'TILT_STEER', x: 0 });
   };
 
   return (
@@ -737,6 +789,74 @@ export default function NitroController({ socket, player }) {
           {steerMode === 'tilt' && (
             /* Interactive Tilt & Touch Steering Wheel */
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', userSelect: 'none' }}>
+              {/* HTTPS Insecure Context Warning (Chrome/Safari block gyro over plain HTTP) */}
+              {!isSecureContext && (
+                <div
+                  style={{
+                    marginBottom: 8,
+                    padding: '6px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(245, 158, 11, 0.18)',
+                    border: '1px solid #f59e0b',
+                    color: '#f59e0b',
+                    fontSize: '0.68rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    textAlign: 'left',
+                    maxWidth: 240,
+                    boxShadow: '0 2px 10px rgba(245, 158, 11, 0.3)',
+                  }}
+                >
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontWeight: 800 }}>HTTPS Required for Phone Gyro</div>
+                    <button
+                      onClick={() => {
+                        window.location.href = window.location.href.replace('http:', 'https:');
+                      }}
+                      style={{
+                        marginTop: 4,
+                        background: '#f59e0b',
+                        color: '#000',
+                        border: 'none',
+                        borderRadius: 6,
+                        padding: '3px 8px',
+                        fontSize: '0.65rem',
+                        fontWeight: 900,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Tap to Switch to HTTPS
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* iOS Sensor Permission Request Button */}
+              {permissionState === 'needs_permission' && !tiltActive && (
+                <button
+                  onClick={requestMotionPermissions}
+                  style={{
+                    marginBottom: 8,
+                    background: 'linear-gradient(90deg, #00F0FF, #0077ff)',
+                    color: '#000',
+                    border: 'none',
+                    borderRadius: 10,
+                    padding: '6px 12px',
+                    fontSize: '0.72rem',
+                    fontWeight: 900,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    boxShadow: '0 0 15px rgba(0, 240, 255, 0.5)',
+                  }}
+                >
+                  <Zap size={14} /> Enable Phone Gyroscope (iOS)
+                </button>
+              )}
+
               <div
                 onPointerDown={handleWheelPointerDown}
                 onPointerMove={handleWheelPointerMove}
@@ -818,11 +938,11 @@ export default function NitroController({ socket, player }) {
                       gap: 4,
                     }}
                   >
-                    {tiltActive ? `🟢 GYRO: ${currentTiltAngle}°` : '🔵 TILT OR DRAG WHEEL'}
+                    {tiltActive ? `🟢 GYRO: ${currentTiltAngle}°` : '🔵 TILT PHONE OR DRAG WHEEL'}
                   </span>
                   <button
                     onClick={calibrateCenter}
-                    title="Tap to calibrate center and grant sensor permission"
+                    title="Tap to reset to 0° horizontal level center"
                     style={{
                       background: `${playerColor}22`,
                       border: `1px solid ${playerColor}`,
@@ -836,11 +956,11 @@ export default function NitroController({ socket, player }) {
                       boxShadow: `0 0 10px ${playerColor}33`,
                     }}
                   >
-                    🎯 CENTER
+                    🎯 RESET 0°
                   </button>
                 </div>
                 <span style={{ fontSize: '0.62rem', color: 'var(--text-muted)' }}>
-                  Drag wheel on screen or tilt phone to steer
+                  Phone horizontal (level) = 0° • Tilt left/right to steer
                 </span>
               </div>
             </div>
@@ -1014,29 +1134,74 @@ export default function NitroController({ socket, player }) {
         </div>
       </div>
 
-      {/* Landscape Prompt Banner */}
+      {/* Landscape Fullscreen Modal Prompt */}
       {isPortrait && (
         <div
           style={{
             position: 'absolute',
-            bottom: 6,
-            left: '50%',
-            transform: 'translateX(-50%)',
-            background: 'rgba(10, 14, 24, 0.95)',
-            border: '1px solid var(--neon-cyan)',
-            padding: '5px 12px',
-            borderRadius: 16,
+            inset: 0,
+            background: 'rgba(5, 7, 12, 0.95)',
+            backdropFilter: 'blur(8px)',
             display: 'flex',
+            flexDirection: 'column',
             alignItems: 'center',
-            gap: 6,
-            fontSize: '0.7rem',
-            fontWeight: 800,
-            color: 'var(--neon-cyan)',
-            zIndex: 40,
-            boxShadow: '0 4px 20px rgba(0, 240, 255, 0.25)',
+            justifyContent: 'center',
+            padding: 24,
+            textAlign: 'center',
+            zIndex: 100,
           }}
         >
-          <Smartphone size={12} /> Rotate phone to landscape for full PS5 gamepad layout
+          <div
+            style={{
+              width: 72,
+              height: 72,
+              borderRadius: 24,
+              background: `${playerColor}22`,
+              border: `2px solid ${playerColor}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 16,
+              boxShadow: `0 0 30px ${playerColor}44`,
+            }}
+          >
+            <RotateCcw size={36} color={playerColor} />
+          </div>
+          <h2 style={{ fontSize: '1.4rem', fontWeight: 900, color: '#fff', marginBottom: 8 }}>
+            Rotate Phone to Horizontal
+          </h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', maxWidth: 280, marginBottom: 24 }}>
+            Phone ko horizontal (landscape) pakdein jaise steering wheel pakadte hain.
+          </p>
+          <button
+            onClick={async () => {
+              try {
+                if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+                  await document.documentElement.requestFullscreen().catch(() => {});
+                }
+                if (screen.orientation && screen.orientation.lock) {
+                  await screen.orientation.lock('landscape').catch(() => {});
+                }
+              } catch {}
+              requestMotionPermissions();
+            }}
+            style={{
+              background: `linear-gradient(135deg, ${playerColor}, #0077ff)`,
+              color: '#000',
+              border: 'none',
+              borderRadius: 14,
+              padding: '12px 24px',
+              fontSize: '0.9rem',
+              fontWeight: 900,
+              cursor: 'pointer',
+              boxShadow: `0 0 25px ${playerColor}66`,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
+          >
+            <Smartphone size={18} /> Tap for Fullscreen Landscape 🔄
+          </button>
         </div>
       )}
     </div>

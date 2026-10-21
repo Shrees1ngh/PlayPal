@@ -38,17 +38,15 @@ export default function HostScreen() {
     const isLocalhostEnv = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     const rawServerUrl = import.meta.env.VITE_SOCKET_URL
       ? import.meta.env.VITE_SOCKET_URL
-      : (isLocalhostEnv ? `http://${window.location.hostname}:3001` : '');
+      : (!isHttps && isLocalhostEnv ? `http://${window.location.hostname}:3001` : '');
     const serverUrl = rawServerUrl.replace(/\/+$/, '');
 
-    if (serverUrl || !isHttps) {
-      fetch(`${serverUrl}/api/config`)
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.lanIp) setLanIp(data.lanIp);
-        })
-        .catch(() => {});
-    }
+    fetch(`${serverUrl}/api/config`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.lanIp) setLanIp(data.lanIp);
+      })
+      .catch(() => {});
 
     // 2. Create or reclaim existing room on socket, or join as secondary display
     const setupRoom = () => {
@@ -135,8 +133,10 @@ export default function HostScreen() {
   // Works both in local development (LAN IP) and in production (HTTPS domain)
   const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
   const clientOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
+  const joinProto = typeof window !== 'undefined' ? window.location.protocol : 'http:';
+  const joinPort = typeof window !== 'undefined' ? window.location.port : '5173';
   const joinBase = isLocalhost && lanIp !== 'localhost'
-    ? `http://${lanIp}:${window.location.port || 5173}`
+    ? `${joinProto}//${lanIp}:${joinPort || 5173}`
     : clientOrigin;
   const joinUrl = `${joinBase}/controller?room=${roomCode}`;
 
