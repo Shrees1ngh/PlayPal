@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { NitroEngine } from './engine/NitroEngine';
 import NitroHUD from './ui/NitroHUD';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
@@ -29,28 +29,56 @@ export default function NitroGame({
     driftComboActive: false,
     racePosition: 1,
     trackProgress: 0,
-    viewMode: 'shared',
+    viewMode: 'dedicated',
     cameraMode: 'chase',
+    focusVehicleIndex: isOwner ? 0 : 1,
+    focusedPlayer: null,
   });
 
-  const primaryPlayer = players?.[0];
+  // Only connected players participate in racing (max 4 cars on track)
+  const connectedPlayers = useMemo(() => {
+    if (!Array.isArray(players)) return [];
+    return players
+      .filter((p) => p && p.connected !== false)
+      .slice(0, 4);
+  }, [players]);
+
+  const primaryPlayer = connectedPlayers[0] || (players?.[0]?.connected !== false ? players?.[0] : null);
   const playerColor = primaryPlayer?.color || '#9a6bb2';
 
   // Keyboard controls for development / desktop host
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.code === 'KeyR' && engineRef.current) {
+        // Simulation control: only host/owner can reset vehicle
+        if (!isOwner) return;
         engineRef.current.resetVehicle();
       } else if (e.code === 'KeyC' && engineRef.current) {
-        // Quick cycle camera
+        // Local view control: quick cycle camera allowed on all displays
         const currentMode = engineRef.current.cameraMode;
         const nextMode = currentMode === 'chase' ? 'hood' : currentMode === 'hood' ? 'bumper' : 'chase';
         engineRef.current.setCameraMode(nextMode);
+      } else if (e.code === 'KeyV' && engineRef.current) {
+        // Cycle view mode: Dedicated (My Car) -> Shared (Party) -> Split Screen
+        const modes = ['dedicated', 'shared', 'split'];
+        const cur = engineRef.current.viewMode;
+        const next = modes[(modes.indexOf(cur) + 1) % modes.length];
+        engineRef.current.setViewMode(next);
+      } else if (e.code === 'Tab' && engineRef.current) {
+        // Cycle focused vehicle on this display
+        e.preventDefault();
+        const cur = engineRef.current.focusVehicleIndex ?? 0;
+        const total = engineRef.current.vehicles.length || 1;
+        engineRef.current.setFocusVehicle((cur + 1) % total);
+      } else if (e.code >= 'Digit1' && e.code <= 'Digit4' && engineRef.current) {
+        // Direct jump to Player 1, 2, 3, 4 car focus
+        const targetIdx = parseInt(e.key, 10) - 1;
+        engineRef.current.setFocusVehicle(targetIdx);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [isOwner]);
 
   // Initialize Three.js Engine once on mount
   useEffect(() => {
@@ -110,12 +138,12 @@ export default function NitroGame({
     }
   }, [playerColor]);
 
-  // Synchronize connected players to multi-car grid
+  // Synchronize connected players to multi-car grid (max 4 cars)
   useEffect(() => {
-    if (engineRef.current && players) {
-      engineRef.current.syncPlayers(players);
+    if (engineRef.current) {
+      engineRef.current.syncPlayers(connectedPlayers);
     }
-  }, [players]);
+  }, [connectedPlayers]);
 
   // Emit NITRO_TELEMETRY ~5 times/sec so each player's phone controller HUD reflects their speed & nitro
   useEffect(() => {
@@ -123,21 +151,22 @@ export default function NitroGame({
 
     const interval = setInterval(() => {
       if (!engineRef.current) return;
-      const activePlayers = Array.isArray(players) && players.length > 0 ? players : (primaryPlayer ? [primaryPlayer] : []);
+      const activePlayers = connectedPlayers.length > 0 ? connectedPlayers : (primaryPlayer ? [primaryPlayer] : []);
       activePlayers.forEach((p) => {
         if (!p?.id) return;
         const pTelem = engineRef.current.getPlayerTelemetry(p.id);
+        if (!pTelem) return;
         socket.emit('game:event', {
           type: 'NITRO_TELEMETRY',
-          speedKmh: pTelem.speedKmh,
-          nitro: pTelem.nitro,
+          speedKmh: pTelem.speedKmh ?? 0,
+          nitro: pTelem.nitro ?? 100,
           targetPlayerId: p.id,
         });
       });
     }, 200);
 
     return () => clearInterval(interval);
-  }, [socket, isOwner, players, primaryPlayer]);
+  }, [socket, isOwner, connectedPlayers, primaryPlayer]);
 
   // Mode B: Online Multiplayer Authoritative State Synchronization
   // Authoritative host broadcasts timestamped race snapshots at 20 Hz
@@ -172,6 +201,10 @@ export default function NitroGame({
       if (data.type === 'NITRO_SNAPSHOT' && !isOwner) {
         if (engineRef.current) {
           engineRef.current.applyRemoteSnapshot(data);
+        }
+      } else if (data.type === 'NITRO_RESTART' && !isOwner) {
+        if (engineRef.current) {
+          engineRef.current.restartRace();
         }
       }
     };
@@ -212,6 +245,9 @@ export default function NitroGame({
   const handleRestartRace = () => {
     if (engineRef.current) {
       engineRef.current.restartRace();
+    }
+    if (socket && isOwner) {
+      socket.emit('game:event', { type: 'NITRO_RESTART' });
     }
   };
 
@@ -342,7 +378,8 @@ export default function NitroGame({
           playerColor={playerColor}
           onChangeViewMode={(mode) => engineRef.current?.setViewMode(mode)}
           onChangeCameraMode={(cam) => engineRef.current?.setCameraMode(cam)}
-          viewMode={telemetry?.viewMode || 'shared'}
+          onSelectFocusPlayer={(idx) => engineRef.current?.setFocusVehicle(idx)}
+          viewMode={telemetry?.viewMode || 'dedicated'}
           cameraMode={telemetry?.cameraMode || 'chase'}
           players={players}
           isOwner={isOwner}

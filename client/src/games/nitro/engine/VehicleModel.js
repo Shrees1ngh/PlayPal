@@ -449,9 +449,10 @@ export function createVehicleModel({
         const center = bbox.getCenter(new THREE.Vector3());
 
         // Target length ~ 4.4 meters
+        let scaleFactor = 1.0;
         if (size.z > 0.1) {
           const targetLength = 4.4;
-          const scaleFactor = targetLength / size.z;
+          scaleFactor = targetLength / size.z;
           carScene.scale.multiplyScalar(scaleFactor);
 
           // Re-evaluate bounding box after scaling
@@ -467,22 +468,16 @@ export function createVehicleModel({
         if (wheelMatches.fl || wheelMatches.fr || wheelMatches.rl || wheelMatches.rr) {
           carScene.updateMatrixWorld(true);
 
-          const reparentWheel = (wheelMesh, wheelContainer, pivotGroup = null) => {
+          const reparentWheel = (wheelMesh, wheelContainer) => {
             if (!wheelMesh) return;
-            const worldPos = new THREE.Vector3();
-            wheelMesh.getWorldPosition(worldPos);
-
-            if (pivotGroup) {
-              pivotGroup.position.copy(worldPos);
-            }
-
             wheelContainer.clear();
             wheelMesh.position.set(0, 0, 0);
+            wheelMesh.scale.multiplyScalar(scaleFactor);
             wheelContainer.add(wheelMesh);
           };
 
-          if (wheelMatches.fl) reparentWheel(wheelMatches.fl, frontLeftWheel, frontLeftPivot);
-          if (wheelMatches.fr) reparentWheel(wheelMatches.fr, frontRightWheel, frontRightPivot);
+          if (wheelMatches.fl) reparentWheel(wheelMatches.fl, frontLeftWheel);
+          if (wheelMatches.fr) reparentWheel(wheelMatches.fr, frontRightWheel);
           if (wheelMatches.rl) reparentWheel(wheelMatches.rl, rearLeftWheel);
           if (wheelMatches.rr) reparentWheel(wheelMatches.rr, rearRightWheel);
         }

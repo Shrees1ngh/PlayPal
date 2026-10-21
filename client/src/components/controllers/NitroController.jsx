@@ -259,6 +259,9 @@ export default function NitroController({ socket, player }) {
   useEffect(() => {
     const handleGameEvent = (event) => {
       if (event.type === 'NITRO_TELEMETRY') {
+        if (event.targetPlayerId && event.targetPlayerId !== player?.id) {
+          return;
+        }
         setTelemetry({
           speedKmh: event.speedKmh ?? 0,
           nitro: event.nitro ?? 100,
@@ -283,7 +286,7 @@ export default function NitroController({ socket, player }) {
       window.removeEventListener('pagehide', resetAllInputs);
       resetAllInputs();
     };
-  }, [socket, resetAllInputs]);
+  }, [socket, player?.id, resetAllInputs]);
 
   // Window resize & orientation tracking
   useEffect(() => {
@@ -1202,6 +1205,48 @@ export default function NitroController({ socket, player }) {
           >
             <Smartphone size={18} /> Tap for Fullscreen Landscape 🔄
           </button>
+        </div>
+      )}
+
+      {/* Spectator Overlay when Room is full for Nitro (Max 4 racers) */}
+      {player?.playerIndex > 4 && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(5, 7, 12, 0.96)',
+            backdropFilter: 'blur(10px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            textAlign: 'center',
+            zIndex: 120,
+          }}
+        >
+          <div
+            style={{
+              width: 72,
+              height: 72,
+              borderRadius: 24,
+              background: 'rgba(255, 170, 0, 0.15)',
+              border: '2px solid #ffaa00',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 16,
+              boxShadow: '0 0 30px rgba(255, 170, 0, 0.35)',
+            }}
+          >
+            <AlertCircle size={36} color="#ffaa00" />
+          </div>
+          <h2 style={{ fontSize: '1.4rem', fontWeight: 900, color: '#fff', marginBottom: 8 }}>
+            Room full for this game, spectating
+          </h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.88rem', maxWidth: 300, lineHeight: 1.5 }}>
+            Nitro Mayhem supports up to 4 racing cars. You are currently in spectator mode (Player {player.playerIndex}).
+          </p>
         </div>
       )}
     </div>

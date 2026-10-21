@@ -105,7 +105,6 @@ export class InputController {
           target.throttle = 1.0;
         } else if (event.btn === 'B' || event.btn === 'NITRO') {
           target.nitro = true;
-          target.throttle = 1.0; // Auto-gas when nitro is activated!
         } else if (event.btn === 'BRAKE' || event.btn === 'REVERSE') {
           target.brake = 1.0;
         } else if (event.btn === 'DRIFT' || event.btn === 'HANDBRAKE') {

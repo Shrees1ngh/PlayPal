@@ -760,6 +760,27 @@ export default function HostScreen() {
                           <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', lineHeight: 1.5 }}>
                             {game.description}
                           </p>
+
+                          {game.id === 'nitro' && connectedCount > 4 && (
+                            <div
+                              style={{
+                                marginTop: 12,
+                                padding: '8px 12px',
+                                borderRadius: 10,
+                                background: 'rgba(255, 170, 0, 0.12)',
+                                border: '1px solid rgba(255, 170, 0, 0.35)',
+                                color: '#ffaa00',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 8,
+                              }}
+                            >
+                              <Info size={15} style={{ flexShrink: 0 }} />
+                              <span>Max 4 racers in Nitro Mayhem. Additional players will spectate.</span>
+                            </div>
+                          )}
                         </div>
 
                         {isOwner ? (

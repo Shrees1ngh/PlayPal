@@ -12,6 +12,20 @@ import { RivalVehicle } from './RivalVehicle';
 import { FollowCamera } from './FollowCamera';
 import { InputController } from './InputController';
 
+// Shared View Pack & Rubber-Banding Constants
+export const MAX_PACK_GAP = 45.0; // Max allowed distance between leader and lagging cars (meters)
+export const CATCHUP_BOOST_GAP = 30.0; // Gap threshold to trigger +10% soft speed boost (meters)
+export const RESPAWN_GAP_THRESHOLD = MAX_PACK_GAP + 15.0; // 60.0m - gap threshold for auto-respawn timer
+export const RESPAWN_DELAY_SEC = 2.0; // Duration excessive gap must persist before respawning (seconds)
+export const RESPAWN_BEHIND_LEADER_METERS = 12.0; // Target distance behind leader on track center (meters)
+export const RESPAWN_INVULNERABLE_SEC = 1.5; // Duration of ghost flicker post-respawn (seconds)
+
+// Reusable math objects for frustum culling and off-screen indicators
+const _frustum = new THREE.Frustum();
+const _projScreenMatrix = new THREE.Matrix4();
+const _camForward = new THREE.Vector3();
+const _tempVec = new THREE.Vector3();
+
 /**
  * Creates an arcade-style floating marker (Forza / Circuit Superstars style)
  * Features a glowing downward chevron arrow (▼) and compact pill badge.
@@ -124,12 +138,14 @@ export class NitroEngine {
     // Camera Mode: 'chase' (Default), 'hood', 'bumper'
     this.cameraMode = 'chase';
 
-    // View Mode for Party Multiplayer: 'shared' (Default) | 'split' | 'vertical' | 'horizontal'
-    this.viewMode = 'shared';
+    // View Mode for Party Multiplayer: 'dedicated' (My Car Fullscreen) | 'shared' | 'split' | 'vertical' | 'horizontal'
+    this.viewMode = 'dedicated';
+    this.focusVehicleIndex = this.isOwner ? 0 : 1;
     this.isMultiplayer = false;
 
     // Remote snapshot interpolation buffer (for non-owner / online client mode)
     this.remoteSnapshot = null;
+    this.snapshotBuffer = [];
     this.lastSnapshotTime = 0;
 
     // Race State Machine
@@ -140,6 +156,11 @@ export class NitroEngine {
     this.currentLap = 1;
     this.currentLapTime = 0;
     this.bestLapTime = null;
+
+    // Race Results & Multi-finisher Tracking
+    this.results = [];
+    this.firstFinisherTime = null;
+    this.FIRST_FINISHER_TIMEOUT = 20.0;
 
     this.init();
   }
@@ -278,7 +299,7 @@ export class NitroEngine {
         this.rival.model.root.add(this.rivalNameTag);
       }
 
-      this.inputController = new InputController(this.onPauseToggle);
+      this.inputController = new InputController(this.isOwner ? this.onPauseToggle : null);
 
       // Position vehicles at start of canyon track on staggered grid
       this.resetVehicle(true);
@@ -336,9 +357,21 @@ export class NitroEngine {
   }
 
   setViewMode(mode) {
-    if (mode === 'vertical' || mode === 'horizontal' || mode === 'shared' || mode === 'split') {
+    if (mode === 'vertical' || mode === 'horizontal' || mode === 'shared' || mode === 'split' || mode === 'dedicated') {
       this.viewMode = mode;
       this.handleResize();
+    }
+  }
+
+  setFocusVehicle(indexOrId) {
+    if (typeof indexOrId === 'number') {
+      const maxIdx = Math.max(0, this.vehicles.length - 1);
+      this.focusVehicleIndex = Math.max(0, Math.min(maxIdx, indexOrId));
+    } else if (typeof indexOrId === 'string') {
+      const idx = this.vehicles.findIndex((v) => v.id === indexOrId || String(v.playerIndex) === indexOrId);
+      if (idx !== -1) {
+        this.focusVehicleIndex = idx;
+      }
     }
   }
 
@@ -381,8 +414,11 @@ export class NitroEngine {
       // In multiplayer (2+ human players), clean up solo AI rival
       if (this.rival) {
         if (this.rivalNameTag) {
-          this.rival.model.root.remove(this.rivalNameTag);
-          if (this.rivalNameTag.material) this.rivalNameTag.material.dispose();
+          if (this.rival.model?.root) this.rival.model.root.remove(this.rivalNameTag);
+          if (this.rivalNameTag.material) {
+            if (this.rivalNameTag.material.map) this.rivalNameTag.material.map.dispose();
+            this.rivalNameTag.material.dispose();
+          }
           this.rivalNameTag = null;
         }
         this.rival.dispose();
@@ -404,78 +440,197 @@ export class NitroEngine {
       }
     }
 
-    // Grow vehicles list if more players joined
-    while (this.vehicles.length < list.length) {
-      const idx = this.vehicles.length;
-      const p = list[idx];
-      const pColor = p.color || (idx === 1 ? '#00F0FF' : idx === 2 ? '#ff3366' : '#ffd700');
-      const newV = new Vehicle(
-        this.scene,
-        pColor,
-        this.particleSystem,
-        this.skidmarkSystem
-      );
-
-      const nameTag = createArcadePlayerMarker(p.name || `P${idx + 1}`, p.avatar || '🏎️', pColor, p.playerIndex || (idx + 1));
-      if (nameTag) newV.model.root.add(nameTag);
-
-      this.vehicles.push({
-        id: p.id || 'p_' + (idx + 1),
-        index: idx,
-        playerIndex: p.playerIndex || (idx + 1),
-        name: p.name || `Player ${idx + 1}`,
-        avatar: p.avatar || '🏎️',
-        color: pColor,
-        vehicle: newV,
-        nameTag: nameTag,
-        cumulativeProgress: 0,
-        checkpoints: [false, false, false],
-        lap: 1,
-        currentLapTime: 0,
-        bestLapTime: null,
-        prevT: 0,
-        racePosition: idx + 1,
-      });
+    // Map initial 'default' placeholder car to the first player's id
+    if (this.vehicles.length === 1 && this.vehicles[0].id === 'default' && list.length > 0) {
+      this.vehicles[0].id = list[0].id;
     }
 
-    // Shrink vehicles list if players left
-    while (this.vehicles.length > list.length && this.vehicles.length > 1) {
-      const extra = this.vehicles.pop();
-      if (extra && extra.vehicle && extra.vehicle !== this.vehicle) {
-        if (extra.nameTag) {
-          extra.vehicle.model.root.remove(extra.nameTag);
-          if (extra.nameTag.material) extra.nameTag.material.dispose();
+    const newIds = new Set(list.map((p) => p.id));
+    const gridSlots = [
+      [-2.2, 0.0],
+      [2.2, -3.5],
+      [-2.2, -7.0],
+      [2.2, -10.5],
+    ];
+
+    // 1. Dispose cars for players who have disconnected or left
+    const remainingVehicles = [];
+    for (const entry of this.vehicles) {
+      if (newIds.has(entry.id)) {
+        remainingVehicles.push(entry);
+      } else {
+        if (entry.nameTag) {
+          if (entry.vehicle?.model?.root) {
+            entry.vehicle.model.root.remove(entry.nameTag);
+          }
+          if (entry.nameTag.material) {
+            if (entry.nameTag.material.map) entry.nameTag.material.map.dispose();
+            entry.nameTag.material.dispose();
+          }
+          entry.nameTag = null;
+          entry.nameTagMeta = null;
         }
-        extra.vehicle.dispose();
+        if (entry.vehicle && entry.vehicle !== this.vehicle) {
+          entry.vehicle.dispose();
+        }
       }
     }
 
-    // Update identities, colors and floating 3D name tags
-    list.forEach((p, idx) => {
-      const entry = this.vehicles[idx];
-      if (entry) {
-        entry.id = p.id;
-        entry.index = idx;
-        entry.playerIndex = p.playerIndex || (idx + 1);
-        entry.name = p.name || `Player ${idx + 1}`;
-        entry.avatar = p.avatar || '🏎️';
+    const existingMap = new Map();
+    remainingVehicles.forEach((v) => existingMap.set(v.id, v));
 
+    // 2. Build updated vehicles list in the exact order of 'list'
+    const updatedVehicles = [];
+    list.forEach((p, idx) => {
+      const pColor = p.color || (idx === 1 ? '#00F0FF' : idx === 2 ? '#ff3366' : idx === 3 ? '#ffd700' : '#9a6bb2');
+      const pIndex = p.playerIndex || (idx + 1);
+      const pName = p.name || `Player ${idx + 1}`;
+      const pAvatar = p.avatar || '🏎️';
+
+      let entry = existingMap.get(p.id);
+
+      if (entry) {
+        // Retain existing car and race state (position, lap, checkpoints, progress)
+        entry.index = idx;
+        entry.playerIndex = pIndex;
+        entry.name = pName;
+        entry.avatar = pAvatar;
         if (p.color && p.color !== entry.color) {
           entry.color = p.color;
           entry.vehicle.setColor(p.color);
         }
+      } else {
+        // Naye id ke liye nayi car create karo
+        let v;
+        if (idx === 0 && this.vehicle && !remainingVehicles.some((rv) => rv.vehicle === this.vehicle)) {
+          v = this.vehicle;
+          v.setColor(pColor);
+        } else {
+          v = new Vehicle(
+            this.scene,
+            pColor,
+            this.particleSystem,
+            this.skidmarkSystem
+          );
+        }
 
-        if (entry.nameTag) {
-          entry.vehicle.model.root.remove(entry.nameTag);
-          if (entry.nameTag.material) entry.nameTag.material.dispose();
-          entry.nameTag = null;
+        // Bug C fix: Spawn position (start grid slot ya mid-race join pe leader ke thoda peeche)
+        if (this.track && this.track.curve) {
+          if (this.raceState === 'RACING' && updatedVehicles.length > 0) {
+            const refVehicle = updatedVehicles[0].vehicle;
+            const refInfo = this.track.getTrackTelemetry(refVehicle.position, refVehicle.trackCache);
+            if (refInfo && refInfo.trackPoint) {
+              const spawnT = (refInfo.t - 0.02 + 1) % 1;
+              const pt = this.track.curve.getPointAt(spawnT);
+              const tang = this.track.curve.getTangentAt(spawnT).normalize();
+              const head = Math.atan2(tang.x, tang.z);
+              v.reset(pt.x, pt.z, head, pt.y + 0.1);
+              if (this.track.resetTelemetryCache) {
+                this.track.resetTelemetryCache(spawnT, v.trackCache);
+              }
+            } else {
+              const startPt = this.track.curve.getPointAt(0);
+              const tangent = this.track.curve.getTangentAt(0).normalize();
+              const heading = Math.atan2(tangent.x, tangent.z);
+              const up = new THREE.Vector3(0, 1, 0);
+              const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+              const slot = gridSlots[idx % gridSlots.length];
+              const spawnPos = startPt.clone().addScaledVector(binormal, slot[0]).addScaledVector(tangent, slot[1]);
+              v.reset(spawnPos.x, spawnPos.z, heading, spawnPos.y);
+              if (this.track.resetTelemetryCache) {
+                this.track.resetTelemetryCache(0, v.trackCache);
+              }
+            }
+          } else {
+            const startPt = this.track.curve.getPointAt(0);
+            const tangent = this.track.curve.getTangentAt(0).normalize();
+            const heading = Math.atan2(tangent.x, tangent.z);
+            const up = new THREE.Vector3(0, 1, 0);
+            const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+            const slot = gridSlots[idx % gridSlots.length];
+            const spawnPos = startPt.clone().addScaledVector(binormal, slot[0]).addScaledVector(tangent, slot[1]);
+            v.reset(spawnPos.x, spawnPos.z, heading, spawnPos.y);
+            if (this.track.resetTelemetryCache) {
+              this.track.resetTelemetryCache(0, v.trackCache);
+            }
+          }
         }
-        if (list.length > 1) {
-          entry.nameTag = createArcadePlayerMarker(entry.name, entry.avatar, entry.color, entry.playerIndex);
-          entry.vehicle.model.root.add(entry.nameTag);
-        }
+
+        const trackLen = this.track?.trackLength || (this.track?.curve ? this.track.curve.getLength() : 1000);
+        entry = {
+          id: p.id,
+          index: idx,
+          playerIndex: pIndex,
+          name: pName,
+          avatar: pAvatar,
+          color: pColor,
+          vehicle: v,
+          nameTag: null,
+          nameTagMeta: null,
+          cumulativeProgress: idx === 0 ? 0 : -(idx * 3.5) / trackLen,
+          hasCrossedStartLine: idx === 0,
+          checkpoints: [false, false, false],
+          lap: 1,
+          currentLapTime: 0,
+          bestLapTime: null,
+          prevT: null,
+          racePosition: idx + 1,
+          finished: false,
+          finishTime: null,
+        };
       }
+
+      // Bug D fix: Name tag sirf tab rebuild karo jab name/avatar/color/playerIndex badle
+      const shouldHaveTag = list.length > 1;
+      if (shouldHaveTag) {
+        const meta = entry.nameTagMeta;
+        const tagChanged =
+          !entry.nameTag ||
+          !meta ||
+          meta.name !== entry.name ||
+          meta.avatar !== entry.avatar ||
+          meta.color !== entry.color ||
+          meta.playerIndex !== entry.playerIndex;
+
+        if (tagChanged) {
+          if (entry.nameTag) {
+            if (entry.vehicle?.model?.root) entry.vehicle.model.root.remove(entry.nameTag);
+            if (entry.nameTag.material) {
+              if (entry.nameTag.material.map) entry.nameTag.material.map.dispose();
+              entry.nameTag.material.dispose();
+            }
+          }
+          entry.nameTag = createArcadePlayerMarker(entry.name, entry.avatar, entry.color, entry.playerIndex);
+          entry.nameTagMeta = {
+            name: entry.name,
+            avatar: entry.avatar,
+            color: entry.color,
+            playerIndex: entry.playerIndex,
+          };
+          if (entry.vehicle?.model?.root) {
+            entry.vehicle.model.root.add(entry.nameTag);
+          }
+        }
+      } else if (entry.nameTag) {
+        if (entry.vehicle?.model?.root) entry.vehicle.model.root.remove(entry.nameTag);
+        if (entry.nameTag.material) {
+          if (entry.nameTag.material.map) entry.nameTag.material.map.dispose();
+          entry.nameTag.material.dispose();
+        }
+        entry.nameTag = null;
+        entry.nameTagMeta = null;
+      }
+
+      updatedVehicles.push(entry);
     });
+
+    this.vehicles = updatedVehicles;
+
+    // Default focus: secondary display automatically locks onto Car 2 (P2)
+    if (!this.isOwner && this.focusVehicleIndex === 0 && this.vehicles.length >= 2) {
+      this.focusVehicleIndex = 1;
+    }
+    this.focusVehicleIndex = Math.max(0, Math.min(this.vehicles.length - 1, this.focusVehicleIndex));
 
     if (this.raceState === 'COUNTDOWN') {
       this.resetVehicle(true);
@@ -483,10 +638,9 @@ export class NitroEngine {
   }
 
   getPlayerTelemetry(playerId) {
-    const entry =
-      (this.vehicles && this.vehicles.find((v) => v.id === playerId)) ||
-      (this.vehicles && this.vehicles[0]);
-    if (!entry || !entry.vehicle) return { speedKmh: 0, nitro: 100 };
+    if (!this.vehicles || !playerId) return null;
+    const entry = this.vehicles.find((v) => v.id === playerId);
+    if (!entry || !entry.vehicle) return null;
     return {
       speedKmh: entry.vehicle.getSpeedKmh(),
       nitro: Math.round(entry.vehicle.nitro),
@@ -500,23 +654,31 @@ export class NitroEngine {
       raceState: this.raceState,
       countdownTimer: this.countdownTimer,
       raceTimer: this.raceTimer,
-      vehicles: this.vehicles.map((e) => ({
-        id: e.id,
-        playerIndex: e.playerIndex,
-        x: e.vehicle.position.x,
-        y: e.vehicle.position.y,
-        z: e.vehicle.position.z,
-        heading: e.vehicle.heading,
-        speed: e.vehicle.speed,
-        steeringAngle: e.vehicle.steeringAngle,
-        isDrifting: e.vehicle.isDrifting,
-        lateralVelocity: e.vehicle.lateralVelocity,
-        nitro: e.vehicle.nitro,
-        isNitroActive: e.vehicle.isNitroActive,
-        lap: e.lap,
-        cumulativeProgress: e.cumulativeProgress,
-        racePosition: e.racePosition,
-      })),
+      vehicles: this.vehicles.map((e) => {
+        const driftInfo = e.vehicle && typeof e.vehicle.getDriftTelemetry === 'function'
+          ? e.vehicle.getDriftTelemetry()
+          : { driftScore: 0 };
+        return {
+          id: e.id,
+          playerIndex: e.playerIndex,
+          x: e.vehicle.position.x,
+          y: e.vehicle.position.y,
+          z: e.vehicle.position.z,
+          heading: e.vehicle.heading,
+          speed: e.vehicle.speed,
+          steeringAngle: e.vehicle.steeringAngle,
+          lateralVelocity: e.vehicle.lateralVelocity,
+          nitro: e.vehicle.nitro,
+          isNitroActive: Boolean(e.vehicle.isNitroActive),
+          isDrifting: Boolean(e.vehicle.isDrifting),
+          driftScore: driftInfo.driftScore || 0,
+          bestLap: e.bestLapTime || null,
+          finished: Boolean(e.finished),
+          lap: e.lap,
+          cumulativeProgress: e.cumulativeProgress,
+          racePosition: e.racePosition,
+        };
+      }),
       rival: this.rival
         ? {
             x: this.rival.position.x,
@@ -529,22 +691,30 @@ export class NitroEngine {
             cumulativeProgress: this.rival.cumulativeProgress,
           }
         : null,
+      results: this.results,
     };
   }
 
   // Applies remote snapshot on non-owner displays and online clients
   applyRemoteSnapshot(snapshot) {
     if (!snapshot) return;
+    const now = performance.now();
+    this.snapshotBuffer.push({ snapshot, arrivalTime: now });
+    while (this.snapshotBuffer.length > 3) {
+      this.snapshotBuffer.shift();
+    }
     this.remoteSnapshot = snapshot;
-    this.lastSnapshotTime = performance.now();
+    this.lastSnapshotTime = now;
 
     if (snapshot.raceState) this.raceState = snapshot.raceState;
     if (snapshot.countdownTimer !== undefined) this.countdownTimer = snapshot.countdownTimer;
     if (snapshot.raceTimer !== undefined) this.raceTimer = snapshot.raceTimer;
+    if (snapshot.results) this.results = snapshot.results;
   }
 
   _resolveCarCollision(v1, v2) {
     if (!v1 || !v2 || v1 === v2) return;
+    if (v1.invulnerableTimer > 0 || v2.invulnerableTimer > 0) return;
     const carDist = v1.position.distanceTo(v2.position);
     const minDist = 2.65;
     if (carDist < minDist && carDist > 0.001) {
@@ -563,6 +733,104 @@ export class NitroEngine {
       v1.lateralVelocity += pushDirX * 3.0;
       if (typeof v2.lateralVelocity === 'number') {
         v2.lateralVelocity -= pushDirX * 3.0;
+      }
+    }
+  }
+
+  _respawnBehindLeader(entry, leader, trackLen) {
+    if (!this.track || !this.track.curve || !leader || !entry) return;
+
+    const distBack = RESPAWN_BEHIND_LEADER_METERS;
+    const tOffset = distBack / Math.max(1, trackLen);
+
+    const targetProgress = Math.max(0, leader.cumulativeProgress - tOffset);
+    let targetT = targetProgress % 1.0;
+    if (targetT < 0) targetT += 1.0;
+
+    const trackPoint = this.track.curve.getPointAt(targetT);
+    const tangent = this.track.curve.getTangentAt(targetT).normalize();
+    const heading = Math.atan2(tangent.x, tangent.z);
+
+    const respawnY = trackPoint.y + 0.1;
+    entry.vehicle.reset(trackPoint.x, trackPoint.z, heading, respawnY);
+
+    const leaderSpeed = Math.max(0, leader.vehicle.speed || 0);
+    const respawnSpeed = leaderSpeed * 0.60;
+    entry.vehicle.speed = respawnSpeed;
+    entry.vehicle.velocity.set(Math.sin(heading) * respawnSpeed, 0, Math.cos(heading) * respawnSpeed);
+
+    entry.cumulativeProgress = targetProgress;
+    entry.lap = Math.floor(targetProgress) + 1;
+    entry.prevT = targetT;
+    if (entry.vehicle.trackCache) {
+      entry.vehicle.trackCache.hasCachedT = true;
+      entry.vehicle.trackCache.cachedT = targetT;
+    }
+
+    entry.invulnerableTimer = RESPAWN_INVULNERABLE_SEC;
+    entry.vehicle.invulnerableTimer = RESPAWN_INVULNERABLE_SEC;
+    entry.behindThresholdTimer = 0;
+    entry.vehicle.catchupMultiplier = 1.0;
+  }
+
+  _recordCarFinish(entry) {
+    if (entry.finished) return;
+    entry.finished = true;
+    entry.finishTime = this.raceTimer;
+
+    const driftInfo = entry.vehicle ? entry.vehicle.getDriftTelemetry() : { driftScore: 0 };
+    const pos = this.results.length + 1;
+
+    this.results.push({
+      id: entry.id,
+      name: entry.name,
+      color: entry.color,
+      avatar: entry.avatar,
+      playerIndex: entry.playerIndex,
+      position: pos,
+      finishTime: entry.finishTime,
+      bestLap: entry.bestLapTime,
+      driftScore: driftInfo.driftScore || 0,
+    });
+
+    if (this.firstFinisherTime === null) {
+      this.firstFinisherTime = this.raceTimer;
+    }
+
+    this._checkAllFinished();
+  }
+
+  _checkAllFinished() {
+    const connectedCars = this.vehicles;
+    const allCarsFinished = connectedCars.length > 0 && connectedCars.every((e) => e.finished);
+    const timeoutElapsed =
+      this.firstFinisherTime !== null &&
+      this.raceTimer - this.firstFinisherTime >= this.FIRST_FINISHER_TIMEOUT;
+
+    if (allCarsFinished || timeoutElapsed) {
+      if (this.raceState !== 'FINISHED') {
+        this.raceState = 'FINISHED';
+
+        // Record any unfinished cars as DNF in results table
+        const remaining = connectedCars
+          .filter((e) => !e.finished)
+          .sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
+
+        remaining.forEach((entry) => {
+          entry.finished = true;
+          const driftInfo = entry.vehicle ? entry.vehicle.getDriftTelemetry() : { driftScore: 0 };
+          this.results.push({
+            id: entry.id,
+            name: entry.name,
+            color: entry.color,
+            avatar: entry.avatar,
+            playerIndex: entry.playerIndex,
+            position: this.results.length + 1,
+            finishTime: null, // Timed out / DNF
+            bestLap: entry.bestLapTime,
+            driftScore: driftInfo.driftScore || 0,
+          });
+        });
       }
     }
   }
@@ -586,6 +854,7 @@ export class NitroEngine {
       ];
 
       if (this.vehicles && this.vehicles.length > 0) {
+        const trackLen = this.track.trackLength || (this.track.curve ? this.track.curve.getLength() : 1000);
         this.vehicles.forEach((entry, idx) => {
           const slot = gridSlots[idx % gridSlots.length];
           const spawnPos = startPt
@@ -594,12 +863,24 @@ export class NitroEngine {
             .addScaledVector(tangent, slot[1]);
 
           entry.vehicle.reset(spawnPos.x, spawnPos.z, heading, spawnPos.y);
-          entry.cumulativeProgress = 0;
+          entry.hasCrossedStartLine = idx === 0;
+          entry.cumulativeProgress = idx === 0 ? 0 : -(idx * 3.5) / trackLen;
           entry.checkpoints = [false, false, false];
           entry.lap = 1;
           entry.currentLapTime = 0;
-          entry.prevT = 0;
+          entry.prevT = null;
           entry.racePosition = idx + 1;
+          entry.behindThresholdTimer = 0;
+          entry.invulnerableTimer = 0;
+          entry.finished = false;
+          entry.finishTime = null;
+          if (entry.vehicle) {
+            entry.vehicle.invulnerableTimer = 0;
+            entry.vehicle.catchupMultiplier = 1.0;
+            if (entry.vehicle.model && entry.vehicle.model.root) {
+              entry.vehicle.model.root.visible = true;
+            }
+          }
         });
       }
 
@@ -613,6 +894,8 @@ export class NitroEngine {
         this.rival.position.copy(rivalSpawnPos);
         this.rival.heading = heading;
         this.rival.updateTransform(0);
+        this.rival.finished = false;
+        this.rival.finishTime = null;
       }
 
       if (this.inputController) {
@@ -631,6 +914,11 @@ export class NitroEngine {
           tangentHeading,
           tInfo.trackPoint.y + 0.1
         );
+        this.vehicle.invulnerableTimer = 0;
+        this.vehicle.catchupMultiplier = 1.0;
+        if (this.vehicle.model && this.vehicle.model.root) {
+          this.vehicle.model.root.visible = true;
+        }
         this.followCameras.forEach((fc) => fc.reset());
       }
     }
@@ -645,11 +933,17 @@ export class NitroEngine {
     this.currentLap = 1;
     this.currentLapTime = 0;
     this.bestLapTime = null;
+    this.results = [];
+    this.firstFinisherTime = null;
+    this.snapshotBuffer = [];
+    this.remoteSnapshot = null;
     if (this.inputController) {
       this.inputController.resetMobileInputs();
     }
     if (this.rival) {
       this.rival.reset(0.005);
+      this.rival.finished = false;
+      this.rival.finishTime = null;
     }
     this.resetVehicle(true);
   }
@@ -657,47 +951,69 @@ export class NitroEngine {
   updateSharedCamera(dt) {
     if (!this.vehicles || this.vehicles.length === 0 || !this.camera1) return;
 
-    const validVehicles = this.vehicles.map((e) => e.vehicle).filter(Boolean);
-    if (validVehicles.length === 0) return;
+    const validEntries = this.vehicles.filter((e) => Boolean(e.vehicle));
+    if (validEntries.length === 0) return;
 
-    if (validVehicles.length === 1) {
+    if (validEntries.length === 1) {
       if (this.followCameras[0]) {
-        this.followCameras[0].update(validVehicles[0], dt);
+        this.followCameras[0].update(validEntries[0].vehicle, dt);
       }
       return;
     }
+
+    // 1) Camera heading: leader (highest cumulativeProgress) track tangent, not car heading average
+    let leaderEntry = validEntries[0];
+    for (let i = 1; i < validEntries.length; i++) {
+      if (validEntries[i].cumulativeProgress > leaderEntry.cumulativeProgress) {
+        leaderEntry = validEntries[i];
+      }
+    }
+
+    let packHeading = leaderEntry.vehicle.heading;
+    if (this.track && this.track.curve) {
+      const leaderTelem = this.track.getTrackTelemetry(leaderEntry.vehicle.position, leaderEntry.vehicle.trackCache);
+      if (leaderTelem && leaderTelem.tangent) {
+        const tangentHeading = Math.atan2(leaderTelem.tangent.x, leaderTelem.tangent.z);
+        if (!isNaN(tangentHeading)) {
+          packHeading = tangentHeading;
+        }
+      }
+    }
+    if (isNaN(packHeading)) {
+      packHeading = leaderEntry.vehicle.heading || 0;
+    }
+
+    const forwardX = Math.sin(packHeading);
+    const forwardZ = Math.cos(packHeading);
 
     // Centroid & bounding box of all active racing cars
     const center = new THREE.Vector3();
     let minX = Infinity, maxX = -Infinity;
     let minZ = Infinity, maxZ = -Infinity;
-    let forwardXSum = 0, forwardZSum = 0;
 
-    validVehicles.forEach((v) => {
+    validEntries.forEach((e) => {
+      const v = e.vehicle;
       center.add(v.position);
       minX = Math.min(minX, v.position.x);
       maxX = Math.max(maxX, v.position.x);
       minZ = Math.min(minZ, v.position.z);
       maxZ = Math.max(maxZ, v.position.z);
-      forwardXSum += Math.sin(v.heading);
-      forwardZSum += Math.cos(v.heading);
     });
 
-    center.divideScalar(validVehicles.length);
+    center.divideScalar(validEntries.length);
 
     const dx = maxX - minX;
     const dz = maxZ - minZ;
     const spread = Math.sqrt(dx * dx + dz * dz);
 
-    let packHeading = Math.atan2(forwardXSum, forwardZSum);
-    if (isNaN(packHeading)) packHeading = validVehicles[0].heading;
+    // 3) Dynamic zoom-out / height clamped to MAX_PACK_GAP spread
+    const minCamDist = 9.5;
+    const maxCamDist = 12.0 + MAX_PACK_GAP * 0.90; // ~52.5m
+    const minCamHeight = 4.2;
+    const maxCamHeight = 5.0 + MAX_PACK_GAP * 0.46; // ~25.7m
 
-    const forwardX = Math.sin(packHeading);
-    const forwardZ = Math.cos(packHeading);
-
-    // Clamped framing so cars remain clear and visible without zooming into outer space
-    const targetDist = THREE.MathUtils.clamp(9.0 + spread * 0.85, 9.0, 24.0);
-    const targetHeight = THREE.MathUtils.clamp(4.0 + spread * 0.45, 4.0, 14.0);
+    const targetDist = THREE.MathUtils.clamp(9.5 + spread * 0.88, minCamDist, maxCamDist);
+    const targetHeight = THREE.MathUtils.clamp(4.2 + spread * 0.44, minCamHeight, maxCamHeight);
 
     const desiredPos = new THREE.Vector3(
       center.x - forwardX * targetDist,
@@ -816,9 +1132,18 @@ export class NitroEngine {
             }
 
             const rawInput = this.inputController.getInput(entry.id, entry.playerIndex, isSolo && entry.index === 0);
-            const input = isInputLocked
+            let input = isInputLocked
               ? { throttle: 0, brake: 0, steer: rawInput.steer, nitro: false, drift: false }
               : rawInput;
+
+            // 2) Finish handling: finished car coasts/brakes gently to a stop while others race
+            if (entry.finished) {
+              input = { throttle: 0, brake: 0.65, steer: 0, nitro: false, drift: false };
+              entry.vehicle.speed = Math.max(0, entry.vehicle.speed - 12.0 * this.FIXED_DT);
+              entry.vehicle.currentThrottle = 0;
+              entry.vehicle.isDrifting = false;
+              entry.vehicle.isNitroActive = false;
+            }
 
             entry.vehicle.update(this.FIXED_DT, input, this.track);
 
@@ -829,7 +1154,14 @@ export class NitroEngine {
                 if (pInfo.t >= 0.45 && pInfo.t < 0.65) entry.checkpoints[1] = true;
                 if (pInfo.t >= 0.70 && pInfo.t < 0.90) entry.checkpoints[2] = true;
 
-                if (entry.prevT > 0.85 && pInfo.t < 0.15) {
+                // 1) Start ranking fix: detect start line crossing on lap 1
+                if (!entry.hasCrossedStartLine) {
+                  if (entry.prevT !== null && entry.prevT > 0.85 && pInfo.t < 0.15) {
+                    entry.hasCrossedStartLine = true;
+                  }
+                }
+
+                if (entry.prevT !== null && entry.prevT > 0.85 && pInfo.t < 0.15) {
                   if (entry.checkpoints[0] && entry.checkpoints[1] && entry.checkpoints[2]) {
                     if (entry.bestLapTime === null || entry.currentLapTime < entry.bestLapTime) {
                       entry.bestLapTime = entry.currentLapTime;
@@ -838,13 +1170,20 @@ export class NitroEngine {
                     entry.lap++;
                     entry.checkpoints = [false, false, false];
 
-                    if (entry.lap > this.TOTAL_LAPS) {
-                      this.raceState = 'FINISHED';
+                    // Per-car finish check
+                    if (entry.lap > this.TOTAL_LAPS && !entry.finished) {
+                      this._recordCarFinish(entry);
                     }
                   }
                 }
                 entry.prevT = pInfo.t;
-                entry.cumulativeProgress = (Math.max(1, entry.lap) - 1) + pInfo.t;
+
+                // 1) Signed progress on lap 1 when car has not crossed start line
+                let effectiveT = pInfo.t;
+                if (entry.lap === 1 && !entry.hasCrossedStartLine && pInfo.t > 0.80) {
+                  effectiveT = pInfo.t - 1.0;
+                }
+                entry.cumulativeProgress = (Math.max(1, entry.lap) - 1) + effectiveT;
               }
             }
           }
@@ -854,10 +1193,31 @@ export class NitroEngine {
               this.rival.speed = 0;
             } else if (this.raceState === 'RACING') {
               const playerProgress = this.vehicles[0]?.cumulativeProgress || 0;
-              this.rival.update(this.FIXED_DT, playerProgress);
+              if (this.rival.finished) {
+                this.rival.speed = Math.max(0, this.rival.speed - 12.0 * this.FIXED_DT);
+                this.rival.updateTransform(this.FIXED_DT);
+              } else {
+                this.rival.update(this.FIXED_DT, playerProgress);
 
-              if (this.rival.lap > this.TOTAL_LAPS && this.raceState !== 'FINISHED') {
-                this.raceState = 'FINISHED';
+                if (this.rival.lap > this.TOTAL_LAPS && !this.rival.finished) {
+                  this.rival.finished = true;
+                  this.rival.finishTime = this.raceTimer;
+                  this.results.push({
+                    id: 'rival_ai',
+                    name: 'Rival AI',
+                    color: '#f5b820',
+                    avatar: '⚡',
+                    playerIndex: 2,
+                    position: this.results.length + 1,
+                    finishTime: this.rival.finishTime,
+                    bestLap: null,
+                    driftScore: 0,
+                  });
+                  if (this.firstFinisherTime === null) {
+                    this.firstFinisherTime = this.raceTimer;
+                  }
+                  this._checkAllFinished();
+                }
               }
             } else if (this.raceState === 'FINISHED') {
               this.rival.speed = Math.max(0, this.rival.speed - 12.0 * this.FIXED_DT);
@@ -868,16 +1228,78 @@ export class NitroEngine {
             }
           }
 
-          // Relative rankings
-          if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
-            const pProg = this.vehicles[0].cumulativeProgress;
-            const rProg = this.rival.cumulativeProgress;
-            this.vehicles[0].racePosition = pProg >= rProg ? 1 : 2;
-          } else {
-            const sorted = [...this.vehicles].sort((a, b) => b.cumulativeProgress - a.cumulativeProgress);
+          // Check first-finisher 20s timeout in RACING state
+          if (this.raceState === 'RACING' && this.firstFinisherTime !== null) {
+            this._checkAllFinished();
+          }
+
+          // 1) Relative rankings: COUNTDOWN strictly uses grid order; RACING uses progress/finish times
+          if (this.raceState === 'COUNTDOWN') {
+            const sorted = [...this.vehicles].sort((a, b) => a.playerIndex - b.playerIndex);
             sorted.forEach((e, rIdx) => {
               e.racePosition = rIdx + 1;
             });
+            if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
+              this.vehicles[0].racePosition = 1;
+            }
+          } else {
+            if (!this.isMultiplayer && this.rival && this.vehicles[0]) {
+              const pProg = this.vehicles[0].cumulativeProgress;
+              const rProg = this.rival.cumulativeProgress;
+              this.vehicles[0].racePosition = pProg >= rProg ? 1 : 2;
+            } else {
+              const sorted = [...this.vehicles].sort((a, b) => {
+                if (a.finished && b.finished) return (a.finishTime || 0) - (b.finishTime || 0);
+                if (a.finished) return -1;
+                if (b.finished) return 1;
+                return b.cumulativeProgress - a.cumulativeProgress;
+              });
+              sorted.forEach((e, rIdx) => {
+                e.racePosition = rIdx + 1;
+              });
+            }
+          }
+
+          // Pack rubber-banding & auto-catchup (party multiplayer)
+          if (this.vehicles.length >= 2 && this.track && this.track.curve && this.raceState === 'RACING') {
+            const trackLen = this.track.trackLength || (this.track.curve ? this.track.curve.getLength() : 1000);
+
+            let leader = this.vehicles[0];
+            for (let i = 1; i < this.vehicles.length; i++) {
+              if (this.vehicles[i].cumulativeProgress > leader.cumulativeProgress) {
+                leader = this.vehicles[i];
+              }
+            }
+
+            for (let i = 0; i < this.vehicles.length; i++) {
+              const entry = this.vehicles[i];
+              if (entry === leader) {
+                entry.vehicle.catchupMultiplier = 1.0;
+                entry.behindThresholdTimer = 0;
+                continue;
+              }
+
+              const progressDiff = leader.cumulativeProgress - entry.cumulativeProgress;
+              const trackGap = Math.max(0, progressDiff * trackLen);
+
+              // 2a) Soft catch-up boost: speed cap +10% when gap > 30m
+              if (trackGap > CATCHUP_BOOST_GAP) {
+                entry.vehicle.catchupMultiplier = 1.10;
+              } else {
+                entry.vehicle.catchupMultiplier = 1.0;
+              }
+
+              // 2b) Auto-respawn: if gap > MAX_PACK_GAP + 15m (60m) for >= 2.0s
+              if (trackGap > RESPAWN_GAP_THRESHOLD) {
+                entry.behindThresholdTimer = (entry.behindThresholdTimer || 0) + this.FIXED_DT;
+                if (entry.behindThresholdTimer >= RESPAWN_DELAY_SEC) {
+                  entry.behindThresholdTimer = 0;
+                  this._respawnBehindLeader(entry, leader, trackLen);
+                }
+              } else {
+                entry.behindThresholdTimer = 0;
+              }
+            }
           }
 
           // Player vs Player collision resolution
@@ -893,48 +1315,183 @@ export class NitroEngine {
           this.accumulator -= this.FIXED_DT;
         }
       } else {
-        // Non-owner / Online Participant: Smoothly interpolate towards remote authoritative snapshot
-        if (this.remoteSnapshot && this.remoteSnapshot.vehicles) {
-          const interpRate = Math.min(1.0, 16.0 * dt);
-          this.remoteSnapshot.vehicles.forEach((rv) => {
-            const localEntry = this.vehicles.find((e) => e.id === rv.id || e.playerIndex === rv.playerIndex);
-            if (localEntry && localEntry.vehicle) {
-              localEntry.vehicle.position.lerp(new THREE.Vector3(rv.x, rv.y, rv.z), interpRate);
-              // Angular heading interpolation
-              const diffHeading = Math.atan2(Math.sin(rv.heading - localEntry.vehicle.heading), Math.cos(rv.heading - localEntry.vehicle.heading));
-              localEntry.vehicle.heading += diffHeading * interpRate;
-              localEntry.vehicle.speed = rv.speed;
-              localEntry.vehicle.isNitroActive = rv.isNitroActive;
-              localEntry.vehicle.isDrifting = rv.isDrifting;
-              localEntry.vehicle.steeringAngle = rv.steeringAngle;
-              localEntry.lap = rv.lap;
-              localEntry.cumulativeProgress = rv.cumulativeProgress;
-              localEntry.racePosition = rv.racePosition;
+        // Non-owner / Online Participant: Smoothly interpolate buffered authoritative snapshots
+        if (this.snapshotBuffer && this.snapshotBuffer.length > 0) {
+          // Render at ~100ms in the past of relative arrival times (handles clock skew across devices)
+          const renderTime = performance.now() - 100;
+          let prev = this.snapshotBuffer[0];
+          let next = this.snapshotBuffer[this.snapshotBuffer.length - 1];
+          let alpha = 1.0;
 
-              localEntry.vehicle.model.root.position.copy(localEntry.vehicle.position);
-              localEntry.vehicle.model.root.rotation.y = localEntry.vehicle.heading;
-              localEntry.vehicle.model.frontLeftPivot.rotation.y = localEntry.vehicle.steeringAngle;
-              localEntry.vehicle.model.frontRightPivot.rotation.y = localEntry.vehicle.steeringAngle;
+          if (this.snapshotBuffer.length === 1) {
+            prev = this.snapshotBuffer[0];
+            next = this.snapshotBuffer[0];
+            alpha = 1.0;
+          } else {
+            let foundBracket = false;
+            for (let i = 0; i < this.snapshotBuffer.length - 1; i++) {
+              const b0 = this.snapshotBuffer[i];
+              const b1 = this.snapshotBuffer[i + 1];
+              if (renderTime >= b0.arrivalTime && renderTime <= b1.arrivalTime) {
+                prev = b0;
+                next = b1;
+                const span = b1.arrivalTime - b0.arrivalTime;
+                alpha = span > 0 ? (renderTime - b0.arrivalTime) / span : 1.0;
+                foundBracket = true;
+                break;
+              }
             }
-          });
 
-          if (this.remoteSnapshot.rival && this.rival) {
-            const rr = this.remoteSnapshot.rival;
-            this.rival.position.lerp(new THREE.Vector3(rr.x, rr.y, rr.z), interpRate);
-            const diffRival = Math.atan2(Math.sin(rr.heading - this.rival.heading), Math.cos(rr.heading - this.rival.heading));
-            this.rival.heading += diffRival * interpRate;
-            this.rival.speed = rr.speed;
-            this.rival.lap = rr.lap;
-            this.rival.cumulativeProgress = rr.cumulativeProgress;
-            this.rival.updateTransform(dt);
+            if (!foundBracket) {
+              if (renderTime < this.snapshotBuffer[0].arrivalTime) {
+                // Older than oldest buffer item: clamp to oldest
+                prev = this.snapshotBuffer[0];
+                next = this.snapshotBuffer[0];
+                alpha = 0.0;
+              } else {
+                // Newer than latest buffer item: clamp extrapolation strictly to latest
+                prev = this.snapshotBuffer[this.snapshotBuffer.length - 1];
+                next = prev;
+                alpha = 1.0;
+              }
+            }
+          }
+
+          // Extrapolation clamp: clamp alpha between 0.0 and 1.0
+          alpha = Math.max(0.0, Math.min(1.0, alpha));
+
+          const sA = prev.snapshot;
+          const sB = next.snapshot;
+
+          if (sB && sB.vehicles) {
+            sB.vehicles.forEach((rvNext) => {
+              const localEntry = this.vehicles.find((e) => e.id === rvNext.id || e.playerIndex === rvNext.playerIndex);
+              if (!localEntry || !localEntry.vehicle) return;
+
+              const rvPrev = (sA && sA.vehicles)
+                ? sA.vehicles.find((e) => e.id === rvNext.id || e.playerIndex === rvNext.playerIndex) || rvNext
+                : rvNext;
+
+              // 1. Position interpolation
+              const interpX = rvPrev.x + (rvNext.x - rvPrev.x) * alpha;
+              const interpY = rvPrev.y + (rvNext.y - rvPrev.y) * alpha;
+              const interpZ = rvPrev.z + (rvNext.z - rvPrev.z) * alpha;
+              localEntry.vehicle.position.set(interpX, interpY, interpZ);
+
+              // 2. Heading interpolation (shortest angular path)
+              const diffHeading = Math.atan2(Math.sin(rvNext.heading - rvPrev.heading), Math.cos(rvNext.heading - rvPrev.heading));
+              localEntry.vehicle.heading = rvPrev.heading + diffHeading * alpha;
+
+              // 3. Speed, steering, and lateral velocity interpolation
+              localEntry.vehicle.speed = rvPrev.speed + (rvNext.speed - rvPrev.speed) * alpha;
+              localEntry.vehicle.steeringAngle = rvPrev.steeringAngle + (rvNext.steeringAngle - rvPrev.steeringAngle) * alpha;
+              localEntry.vehicle.lateralVelocity = (rvPrev.lateralVelocity || 0) + ((rvNext.lateralVelocity || 0) - (rvPrev.lateralVelocity || 0)) * alpha;
+
+              // 4. Dynamic & status telemetry from authoritative snapshot
+              localEntry.vehicle.isNitroActive = Boolean(rvNext.isNitroActive);
+              localEntry.vehicle.isDrifting = Boolean(rvNext.isDrifting);
+              localEntry.vehicle.nitro = rvNext.nitro ?? 100;
+              localEntry.vehicle.driftScore = rvNext.driftScore || 0;
+              localEntry.bestLapTime = rvNext.bestLap || null;
+              localEntry.finished = Boolean(rvNext.finished);
+              localEntry.lap = rvNext.lap ?? localEntry.lap;
+              localEntry.cumulativeProgress = rvNext.cumulativeProgress ?? localEntry.cumulativeProgress;
+              localEntry.racePosition = rvNext.racePosition ?? localEntry.racePosition;
+
+              // 5. Transform 3D Model
+              if (localEntry.vehicle.model && localEntry.vehicle.model.root) {
+                localEntry.vehicle.model.root.position.copy(localEntry.vehicle.position);
+                localEntry.vehicle.model.root.rotation.y = localEntry.vehicle.heading;
+                if (localEntry.vehicle.model.frontLeftPivot && localEntry.vehicle.model.frontRightPivot) {
+                  localEntry.vehicle.model.frontLeftPivot.rotation.y = localEntry.vehicle.steeringAngle;
+                  localEntry.vehicle.model.frontRightPivot.rotation.y = localEntry.vehicle.steeringAngle;
+                }
+
+                // 6. Wheel spin from speed (v = omega * r, r = 0.38)
+                const wheelRotDelta = (localEntry.vehicle.speed * dt) / 0.38;
+                if (localEntry.vehicle.model.frontLeftWheel) {
+                  localEntry.vehicle.model.frontLeftWheel.rotation.x += wheelRotDelta;
+                  localEntry.vehicle.model.frontRightWheel.rotation.x += wheelRotDelta;
+                  localEntry.vehicle.model.rearLeftWheel.rotation.x += wheelRotDelta;
+                  localEntry.vehicle.model.rearRightWheel.rotation.x += wheelRotDelta;
+                }
+
+                // 7. Visual Nitro Flames
+                const showFlames = localEntry.vehicle.isNitroActive;
+                if (localEntry.vehicle.model.flameL && localEntry.vehicle.model.flameR) {
+                  localEntry.vehicle.model.flameL.visible = showFlames;
+                  localEntry.vehicle.model.flameR.visible = showFlames;
+                  if (showFlames) {
+                    const flicker = 0.85 + Math.random() * 0.35;
+                    localEntry.vehicle.model.flameL.scale.set(flicker, flicker, flicker * (1.1 + Math.random() * 0.4));
+                    localEntry.vehicle.model.flameR.scale.copy(localEntry.vehicle.model.flameL.scale);
+                    if (localEntry.vehicle.model.nitroFlameMaterial) {
+                      localEntry.vehicle.model.nitroFlameMaterial.opacity = 0.95;
+                    }
+                  }
+                }
+
+                // 8. Visual Tire Smoke & Skidmarks during drift
+                if (localEntry.vehicle.isDrifting) {
+                  const rearL = new THREE.Vector3(-0.94, 0.05, -1.35)
+                    .applyAxisAngle(new THREE.Vector3(0, 1, 0), localEntry.vehicle.heading)
+                    .add(localEntry.vehicle.position);
+                  const rearR = new THREE.Vector3(0.94, 0.05, -1.35)
+                    .applyAxisAngle(new THREE.Vector3(0, 1, 0), localEntry.vehicle.heading)
+                    .add(localEntry.vehicle.position);
+
+                  if (this.particleSystem && Math.random() < 0.4) {
+                    this.particleSystem.emitSmoke(rearL.x, rearL.y, rearL.z, null, 0.5);
+                    this.particleSystem.emitSmoke(rearR.x, rearR.y, rearR.z, null, 0.5);
+                  }
+
+                  if (this.skidmarkSystem) {
+                    this.skidmarkSystem.addSkidmark(rearL, rearR, localEntry.vehicle.heading, 0.8);
+                  }
+                }
+              }
+            });
+
+            // Interpolate rival if present
+            if (sB.rival && this.rival) {
+              const rNext = sB.rival;
+              const rPrev = (sA && sA.rival) ? sA.rival : rNext;
+              const rInterpX = rPrev.x + (rNext.x - rPrev.x) * alpha;
+              const rInterpY = rPrev.y + (rNext.y - rPrev.y) * alpha;
+              const rInterpZ = rPrev.z + (rNext.z - rPrev.z) * alpha;
+              this.rival.position.set(rInterpX, rInterpY, rInterpZ);
+              const diffRival = Math.atan2(Math.sin(rNext.heading - rPrev.heading), Math.cos(rNext.heading - rPrev.heading));
+              this.rival.heading = rPrev.heading + diffRival * alpha;
+              this.rival.speed = rPrev.speed + (rNext.speed - rPrev.speed) * alpha;
+              this.rival.lap = rNext.lap;
+              this.rival.cumulativeProgress = rNext.cumulativeProgress;
+              this.rival.updateTransform(dt);
+            }
           }
         }
         this.particleSystem.update(dt);
         this.skidmarkSystem.update(dt);
       }
 
+      // Invulnerable ghost flicker visual handling
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const entry = this.vehicles[i];
+        if (entry.invulnerableTimer > 0) {
+          entry.invulnerableTimer = Math.max(0, entry.invulnerableTimer - dt);
+          if (entry.vehicle) {
+            entry.vehicle.invulnerableTimer = entry.invulnerableTimer;
+            if (entry.vehicle.model && entry.vehicle.model.root) {
+              const isFlickerOn = Math.floor(entry.invulnerableTimer * 12) % 2 === 0;
+              entry.vehicle.model.root.visible = entry.invulnerableTimer <= 0 || isFlickerOn;
+            }
+          }
+        } else if (entry.vehicle && entry.vehicle.model && entry.vehicle.model.root && !entry.vehicle.model.root.visible) {
+          entry.vehicle.model.root.visible = true;
+        }
+      }
+
       // Camera Updates
-      if (this.viewMode === 'shared' && this.isMultiplayer && this.vehicles.length >= 2) {
+      if (this.viewMode === 'shared' && this.vehicles.length >= 2) {
         this.updateSharedCamera(dt);
       } else {
         for (let i = 0; i < this.vehicles.length; i++) {
@@ -1078,10 +1635,18 @@ export class NitroEngine {
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, width, height);
     } else {
-      // Single Screen (Solo or Shared Chase Mode in Party Mode)
+      // Single Screen (Solo, Dedicated/My Car, or Shared Chase Mode in Party Mode)
       this.renderer.setViewport(0, 0, width, height);
       this.renderer.setScissorTest(false);
-      const activeCam = this.cameras[0];
+
+      let activeCam = this.cameras[0];
+      if (this.viewMode === 'shared' && this.vehicles.length >= 2) {
+        activeCam = this.camera1;
+      } else {
+        const focusIdx = Math.max(0, Math.min(this.cameras.length - 1, this.focusVehicleIndex));
+        activeCam = this.cameras[focusIdx] || this.cameras[0];
+      }
+
       activeCam.aspect = width / height;
       activeCam.updateProjectionMatrix();
       if (this.composer) {
@@ -1137,15 +1702,19 @@ export class NitroEngine {
           steerAngle: e.vehicle.steeringAngle || 0,
           steerInput: this.inputController ? (this.inputController.getInput(e.id, e.playerIndex).steer || 0) : 0,
           minimapCoord: this.track ? this.track.getMinimapCoord(e.vehicle.position) : { x: 80, y: 80 },
+          finished: e.finished || false,
+          finishTime: e.finishTime || null,
+          finishTimeFormatted: e.finishTime ? formatTime(e.finishTime) : null,
         };
       });
 
-      const p1 = this.vehicles[0];
-      const p1Drift = p1 ? p1.vehicle.getDriftTelemetry() : { isDrifting: false, driftScore: 0, driftMultiplier: 1.0, driftComboActive: false };
-      const p1Info = this.track && this.track.curve && p1 ? this.track.getTrackTelemetry(p1.vehicle.position, p1.vehicle.trackCache) : null;
+      const focusIndex = Math.max(0, Math.min(this.vehicles.length - 1, this.focusVehicleIndex));
+      const focusEntry = this.vehicles[focusIndex] || this.vehicles[0];
+      const focusDrift = focusEntry ? focusEntry.vehicle.getDriftTelemetry() : { isDrifting: false, driftScore: 0, driftMultiplier: 1.0, driftComboActive: false };
+      const focusInfo = this.track && this.track.curve && focusEntry ? this.track.getTrackTelemetry(focusEntry.vehicle.position, focusEntry.vehicle.trackCache) : null;
 
-      if (!this.isMultiplayer && this.rival && p1) {
-        const rivalRank = p1.racePosition === 1 ? 2 : 1;
+      if (!this.isMultiplayer && this.rival && focusEntry) {
+        const rivalRank = focusEntry.racePosition === 1 ? 2 : 1;
         playersTelem.push({
           id: 'rival_ai',
           playerIndex: 2,
@@ -1168,38 +1737,99 @@ export class NitroEngine {
         });
       }
 
+      // 4) Off-screen indicators for shared camera mode
+      const offscreenList = [];
+      if (this.viewMode === 'shared' && this.vehicles && this.vehicles.length >= 2 && this.camera1) {
+        _projScreenMatrix.multiplyMatrices(this.camera1.projectionMatrix, this.camera1.matrixWorldInverse);
+        _frustum.setFromProjectionMatrix(_projScreenMatrix);
+        this.camera1.getWorldDirection(_camForward);
+
+        for (let i = 0; i < this.vehicles.length; i++) {
+          const entry = this.vehicles[i];
+          if (!entry.vehicle) continue;
+
+          _tempVec.copy(entry.vehicle.position);
+          _tempVec.y += 0.8;
+
+          if (!_frustum.containsPoint(_tempVec)) {
+            const projected = _tempVec.clone().project(this.camera1);
+            const toCar = _tempVec.clone().sub(this.camera1.position);
+            const isBehind = _camForward.dot(toCar) <= 0;
+
+            let ndcX = projected.x;
+            let ndcY = projected.y;
+
+            if (isBehind) {
+              ndcX = -ndcX;
+              ndcY = -ndcY;
+              if (Math.abs(ndcX) < 0.001 && Math.abs(ndcY) < 0.001) {
+                ndcY = -1.0;
+              }
+            }
+
+            const maxNdcX = 0.92;
+            const maxNdcY = 0.85;
+            const scale = Math.max(Math.abs(ndcX) / maxNdcX, Math.abs(ndcY) / maxNdcY, 1.0);
+            const clampedX = Number((ndcX / scale).toFixed(3));
+            const clampedY = Number((ndcY / scale).toFixed(3));
+
+            const angleRad = Math.atan2(-clampedY, clampedX);
+            const angleDeg = Math.round((angleRad * 180) / Math.PI);
+
+            offscreenList.push({
+              id: entry.id,
+              color: entry.color || '#38bdf8',
+              playerIndex: entry.playerIndex,
+              ndcX: clampedX,
+              ndcY: clampedY,
+              angleDeg,
+            });
+          }
+        }
+      }
+
       this.onTelemetryUpdate({
-        speedKmh: p1 ? p1.vehicle.getSpeedKmh() : 0,
-        nitro: p1 ? Math.round(p1.vehicle.nitro) : 100,
-        isNitroActive: p1 ? p1.vehicle.isNitroActive : false,
+        speedKmh: focusEntry ? focusEntry.vehicle.getSpeedKmh() : 0,
+        nitro: focusEntry ? Math.round(focusEntry.vehicle.nitro) : 100,
+        isNitroActive: focusEntry ? focusEntry.vehicle.isNitroActive : false,
         fps: this.fps,
         drawCalls: renderInfo.calls,
         triangles: renderInfo.triangles,
-        isReversing: p1 ? p1.vehicle.speed < -0.5 : false,
-        isDrifting: p1Drift.isDrifting,
-        driftScore: p1Drift.driftScore,
-        driftMultiplier: p1Drift.driftMultiplier,
-        driftComboActive: p1Drift.driftComboActive,
+        isReversing: focusEntry ? focusEntry.vehicle.speed < -0.5 : false,
+        isDrifting: focusDrift.isDrifting,
+        driftScore: focusDrift.driftScore,
+        driftMultiplier: focusDrift.driftMultiplier,
+        driftComboActive: focusDrift.driftComboActive,
         raceState: this.raceState,
         countdown: countdownText,
         raceTime: this.raceTimer,
         raceTimeFormatted: formatTime(this.raceTimer),
-        bestLapTime: p1 ? p1.bestLapTime : null,
-        bestLapTimeFormatted: formatTime(p1 ? p1.bestLapTime : null),
-        lap: p1 ? Math.min(this.TOTAL_LAPS, p1.lap) : 1,
+        bestLapTime: focusEntry ? focusEntry.bestLapTime : null,
+        bestLapTimeFormatted: formatTime(focusEntry ? focusEntry.bestLapTime : null),
+        lap: focusEntry ? Math.min(this.TOTAL_LAPS, focusEntry.lap) : 1,
         totalLaps: this.TOTAL_LAPS,
-        racePosition: p1 ? p1.racePosition : 1,
-        trackProgress: Math.round((p1Info?.t || 0) * 100),
-        steerAngle: p1 ? p1.vehicle.steeringAngle : 0,
-        steerInput: p1 && this.inputController ? this.inputController.getInput(p1.id, p1.playerIndex, true).steer : 0,
+        racePosition: focusEntry ? focusEntry.racePosition : 1,
+        trackProgress: Math.round((focusInfo?.t || 0) * 100),
+        steerAngle: focusEntry ? focusEntry.vehicle.steeringAngle : 0,
+        steerInput: focusEntry && this.inputController ? this.inputController.getInput(focusEntry.id, focusEntry.playerIndex, true).steer : 0,
         isMultiplayer: this.isMultiplayer,
         viewMode: this.viewMode,
         cameraMode: this.cameraMode,
+        focusVehicleIndex: focusIndex,
+        focusedPlayer: focusEntry ? {
+          id: focusEntry.id,
+          playerIndex: focusEntry.playerIndex,
+          name: focusEntry.name,
+          color: focusEntry.color,
+          avatar: focusEntry.avatar,
+        } : null,
         playersTelemetry: playersTelem,
+        results: this.results || [],
+        offscreen: offscreenList,
         minimap: {
           points: this.track ? this.track.getMinimapPoints() : [],
-          player: this.track && p1 ? this.track.getMinimapCoord(p1.vehicle.position) : { x: 80, y: 80 },
-          playerAngle: p1 ? p1.vehicle.heading : 0,
+          player: this.track && focusEntry ? this.track.getMinimapCoord(focusEntry.vehicle.position) : { x: 80, y: 80 },
+          playerAngle: focusEntry ? focusEntry.vehicle.heading : 0,
         },
       });
     }
@@ -1230,7 +1860,10 @@ export class NitroEngine {
       this.vehicles.forEach((e) => {
         if (e.nameTag && e.vehicle?.model?.root) {
           e.vehicle.model.root.remove(e.nameTag);
-          if (e.nameTag.material) e.nameTag.material.dispose();
+          if (e.nameTag.material) {
+            if (e.nameTag.material.map) e.nameTag.material.map.dispose();
+            e.nameTag.material.dispose();
+          }
         }
         if (e.vehicle) e.vehicle.dispose();
       });
@@ -1240,7 +1873,10 @@ export class NitroEngine {
     if (this.rival) {
       if (this.rivalNameTag && this.rival.model?.root) {
         this.rival.model.root.remove(this.rivalNameTag);
-        if (this.rivalNameTag.material) this.rivalNameTag.material.dispose();
+        if (this.rivalNameTag.material) {
+          if (this.rivalNameTag.material.map) this.rivalNameTag.material.map.dispose();
+          this.rivalNameTag.material.dispose();
+        }
       }
       this.rival.dispose();
       this.rival = null;

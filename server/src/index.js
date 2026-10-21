@@ -101,9 +101,10 @@ function toPublicPlayer(p) {
 }
 
 // Helper to broadcast an event to all connected displays of a room
-function broadcastToDisplays(room, event, data) {
+function broadcastToDisplays(room, event, data, skipSocketId = null) {
   if (!room || !room.displaySockets) return;
   for (const displayId of room.displaySockets) {
+    if (skipSocketId && displayId === skipSocketId) continue;
     io.to(displayId).emit(event, data);
   }
 }
@@ -398,11 +399,21 @@ io.on('connection', (socket) => {
     const isOwner = meta?.isOwner || room.ownerSocketId === socket.id || room.hostSocketId === socket.id;
     if (!isOwner) return;
 
-    // If targeted to a specific player (e.g. TANK_HIT or TANK_POWERUP)
+    // Task 1: NITRO_SNAPSHOT (20 Hz) frames only go to secondary displays, skipping owner and phone controllers
+    if (payload.type === 'NITRO_SNAPSHOT') {
+      broadcastToDisplays(room, 'game:event', payload, socket.id);
+      return;
+    }
+
+    // If targeted to a specific player (e.g. TANK_HIT or TANK_POWERUP or NITRO_TELEMETRY)
     if (payload.targetPlayerId) {
       const targetPlayer = room.players.get(payload.targetPlayerId);
       if (targetPlayer && targetPlayer.socketId) {
         io.to(targetPlayer.socketId).emit('game:event', payload);
+        return;
+      }
+      // Task 2: For NITRO_TELEMETRY, if target player not found or no socketId, drop payload without room-wide broadcast
+      if (payload.type === 'NITRO_TELEMETRY') {
         return;
       }
     }

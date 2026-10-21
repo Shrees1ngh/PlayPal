@@ -68,6 +68,7 @@ export class Vehicle {
     this.radius = 1.35;
     this.currentThrottle = 0;
     this.isNitroLocked = false;
+    this.catchupMultiplier = 1.0; // Rubber-banding catch-up speed multiplier (1.0 = normal, 1.10 = +10% boost)
 
     // Independent per-vehicle track telemetry and collision cache
     this.trackCache = createTrackTelemetryCache();
@@ -121,8 +122,11 @@ export class Vehicle {
     const throttleLerp = 1 - Math.pow(1 - 0.12, dt * 60);
     this.currentThrottle += (effectiveThrottle - this.currentThrottle) * throttleLerp;
 
-    const maxForward = this.isNitroActive ? this.NITRO_BOOST_SPEED : this.MAX_SPEED;
-    const accelRate = this.isNitroActive ? this.NITRO_ACCELERATION : this.ACCELERATION;
+    const baseMaxForward = this.isNitroActive ? this.NITRO_BOOST_SPEED : this.MAX_SPEED;
+    const baseAccel = this.isNitroActive ? this.NITRO_ACCELERATION : this.ACCELERATION;
+    const boostFactor = this.catchupMultiplier || 1.0;
+    const maxForward = baseMaxForward * boostFactor;
+    const accelRate = baseAccel * boostFactor;
 
     // Smooth nitro overshoot decay: decelerate at 24 m/s² down to maxForward without snapping
     if (this.speed > maxForward) {
@@ -311,16 +315,20 @@ export class Vehicle {
 
     // Tire smoke & skidmarks during drift or hard braking
     if (this.isDrifting || (input.brake > 0.5 && this.speed > 8.0)) {
-      if (this.particleSystem && typeof this.particleSystem.emitTireSmoke === 'function') {
-        const rearWheelPosL = new THREE.Vector3(-0.94, 0.1, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
-        const rearWheelPosR = new THREE.Vector3(0.94, 0.1, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
-        this.particleSystem.emitTireSmoke(rearWheelPosL, 2);
-        this.particleSystem.emitTireSmoke(rearWheelPosR, 2);
+      const rearL = new THREE.Vector3(-0.94, 0.05, -1.35)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading)
+        .add(this.position);
+      const rearR = new THREE.Vector3(0.94, 0.05, -1.35)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading)
+        .add(this.position);
+
+      if (this.particleSystem && Math.random() < 0.4) {
+        this.particleSystem.emitSmoke(rearL.x, rearL.y, rearL.z, null, 0.5);
+        this.particleSystem.emitSmoke(rearR.x, rearR.y, rearR.z, null, 0.5);
       }
-      if (this.skidmarkSystem && typeof this.skidmarkSystem.addSkidmarks === 'function') {
-        const rearL = new THREE.Vector3(-0.94, 0.03, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
-        const rearR = new THREE.Vector3(0.94, 0.03, -1.35).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.heading).add(this.position);
-        this.skidmarkSystem.addSkidmarks(rearL, rearR);
+
+      if (this.skidmarkSystem) {
+        this.skidmarkSystem.addSkidmark(rearL, rearR, this.heading, 0.8);
       }
     }
   }
@@ -335,6 +343,7 @@ export class Vehicle {
     this.isNitroActive = false;
     this.nitro = 100.0;
     this.isNitroLocked = false;
+    this.catchupMultiplier = 1.0;
     this.currentThrottle = 0;
     this.chassisRoll = 0;
     this.chassisPitch = 0;
