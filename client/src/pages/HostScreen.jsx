@@ -29,6 +29,11 @@ export default function HostScreen() {
     }
   });
 
+  const [highlightedGameId, setHighlightedGameId] = useState('pong');
+  const [highlightedByPlayer, setHighlightedByPlayer] = useState(null);
+  const [reactions, setReactions] = useState([]);
+  const [activeHonk, setActiveHonk] = useState(null);
+
   const prevPlayerCountRef = useRef(0);
 
   // Discover server and create or reclaim room
@@ -114,7 +119,41 @@ export default function HostScreen() {
       setActiveGame(gameId);
     });
 
-    // 5. Ping ticker
+    // 5. AirConsole-style TV navigation from phone master remote
+    const handleMenuNav = ({ action, gameId, byPlayer }) => {
+      if (action === 'HIGHLIGHT') {
+        setHighlightedGameId(gameId);
+        if (byPlayer) setHighlightedByPlayer(byPlayer);
+        sfx.menuTick();
+        const cardElem = document.getElementById(`game-card-${gameId}`);
+        if (cardElem) {
+          cardElem.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        }
+      }
+    };
+    socket.on('room:menu_navigated', handleMenuNav);
+
+    // 6. Interactive Couch Party Reactions
+    const handleReaction = (reaction) => {
+      sfx.reactionPop();
+      setReactions((prev) => [...prev.slice(-15), reaction]);
+      setTimeout(() => {
+        setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
+      }, 3500);
+    };
+    socket.on('party:reaction', handleReaction);
+
+    // 7. Waiting Friends Honk / Horn
+    const handleHonk = (honkData) => {
+      sfx.honk();
+      setActiveHonk(honkData);
+      setTimeout(() => {
+        setActiveHonk((curr) => (curr?.id === honkData.id ? null : curr));
+      }, 2500);
+    };
+    socket.on('party:honk', handleHonk);
+
+    // 8. Ping ticker
     const pingInterval = setInterval(() => {
       if (socket.connected) {
         measurePing((latency) => setHostPing(latency));
@@ -125,6 +164,9 @@ export default function HostScreen() {
       socket.off('connect', setupRoom);
       socket.off('room:players_updated');
       socket.off('game:changed');
+      socket.off('room:menu_navigated', handleMenuNav);
+      socket.off('party:reaction', handleReaction);
+      socket.off('party:honk', handleHonk);
       clearInterval(pingInterval);
     };
   }, []);
@@ -219,7 +261,11 @@ export default function HostScreen() {
     <div style={{ maxWidth: 1300, margin: '0 auto', padding: '24px 32px', minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       {/* Top Navbar */}
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+        <a
+          href="/"
+          title="Back to PlayPal Home"
+          style={{ display: 'flex', alignItems: 'center', gap: 14, textDecoration: 'none', color: 'inherit' }}
+        >
           <div
             style={{
               width: 44,
@@ -240,7 +286,7 @@ export default function HostScreen() {
             </h1>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Party Gaming Screen • Real-Time Mobile Controllers</p>
           </div>
-        </div>
+        </a>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           {/* Sound Mute Toggle */}
@@ -480,10 +526,32 @@ export default function HostScreen() {
                       Connected Players ({players.length})
                     </h3>
                   </div>
-                  {players.length === 0 && (
+                  {players.length === 0 ? (
                     <span className="mono animate-pulse-glow" style={{ fontSize: '0.85rem', color: 'var(--neon-yellow)' }}>
                       Waiting for phones to connect...
                     </span>
+                  ) : (
+                    (() => {
+                      const leader = players.find((p) => p.isLeader || p.playerIndex === 1) || players[0];
+                      return leader ? (
+                        <div
+                          style={{
+                            fontSize: '0.8rem',
+                            background: 'rgba(255, 215, 0, 0.12)',
+                            border: '1px solid rgba(255, 215, 0, 0.4)',
+                            color: '#FFD700',
+                            padding: '4px 12px',
+                            borderRadius: 20,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <span>👑</span>
+                          <span><strong>{leader.name}</strong> controls TV Remote</span>
+                        </div>
+                      ) : null;
+                    })()
                   )}
                 </div>
 
@@ -543,6 +611,23 @@ export default function HostScreen() {
                               <span style={{ fontWeight: 800, fontSize: '1.05rem', color: p.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {p.name}
                               </span>
+                              {(p.isLeader || (p.playerIndex === 1 && !players.some((x) => x.isLeader && x.id !== p.id))) && (
+                                <span
+                                  style={{
+                                    fontSize: '0.65rem',
+                                    background: 'rgba(255, 215, 0, 0.18)',
+                                    border: '1px solid rgba(255, 215, 0, 0.5)',
+                                    color: '#FFD700',
+                                    padding: '2px 6px',
+                                    borderRadius: 6,
+                                    fontWeight: 900,
+                                    letterSpacing: 0.5,
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  👑 VIP REMOTE
+                                </span>
+                              )}
                               {playerCrowns > 0 && (
                                 <span
                                   title={`${playerCrowns} Tournament Crowns`}
@@ -698,15 +783,24 @@ export default function HostScreen() {
                   {GAMES.map((game) => {
                     const connectedCount = players.filter((p) => p.connected).length;
                     const canLaunch = connectedCount >= game.minPlayers || (game.id === 'nitro' && isOwner);
+                    const isHighlighted = game.id === highlightedGameId;
 
                     return (
                       <div
                         key={game.id}
+                        id={`game-card-${game.id}`}
                         className="glass-panel"
                         style={{
                           padding: 24,
                           borderRadius: 18,
-                          border: `1px solid ${game.borderColor}`,
+                          border: isHighlighted
+                            ? `2px solid ${highlightedByPlayer?.color || 'var(--neon-cyan)'}`
+                            : `1px solid ${game.borderColor}`,
+                          boxShadow: isHighlighted
+                            ? `0 0 28px ${highlightedByPlayer?.color ? highlightedByPlayer.color + '55' : 'rgba(0, 240, 255, 0.4)'}`
+                            : 'none',
+                          transform: isHighlighted ? 'scale(1.02)' : 'scale(1)',
+                          transition: 'all 0.25s ease',
                           display: 'flex',
                           flexDirection: 'column',
                           justifyContent: 'space-between',
@@ -715,6 +809,26 @@ export default function HostScreen() {
                         }}
                       >
                         <div>
+                          {isHighlighted && (
+                            <div
+                              style={{
+                                marginBottom: 12,
+                                padding: '5px 12px',
+                                borderRadius: 8,
+                                background: highlightedByPlayer?.color ? `${highlightedByPlayer.color}22` : 'rgba(0, 240, 255, 0.15)',
+                                border: `1px solid ${highlightedByPlayer?.color || 'var(--neon-cyan)'}`,
+                                color: highlightedByPlayer?.color || 'var(--neon-cyan)',
+                                fontSize: '0.78rem',
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                              }}
+                            >
+                              <span>👑</span>
+                              <span>{highlightedByPlayer ? `${highlightedByPlayer.name} selected on phone remote` : 'Selected on Phone Remote'}</span>
+                            </div>
+                          )}
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
                             <span style={{ fontSize: '2.5rem' }}>{game.icon}</span>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1020,6 +1134,89 @@ export default function HostScreen() {
           </div>
         )}
       </main>
+
+      {/* Couch Reactions Float Animation Overlay */}
+      {reactions.length > 0 && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 24,
+            left: 0,
+            right: 0,
+            height: '70vh',
+            pointerEvents: 'none',
+            zIndex: 9999,
+            overflow: 'hidden',
+          }}
+        >
+          {reactions.map((r) => (
+            <div
+              key={r.id}
+              className="party-reaction-bubble"
+              style={{
+                position: 'absolute',
+                bottom: 0,
+                left: `${r.x}%`,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <span style={{ fontSize: '3.2rem', filter: 'drop-shadow(0 4px 12px rgba(0,0,0,0.6))' }}>
+                {r.emoji}
+              </span>
+              <span
+                style={{
+                  fontSize: '0.78rem',
+                  fontWeight: 800,
+                  color: r.player?.color || '#fff',
+                  background: 'rgba(5, 10, 25, 0.85)',
+                  padding: '2px 8px',
+                  borderRadius: 10,
+                  border: `1px solid ${r.player?.color || 'rgba(255,255,255,0.2)'}`,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {r.player?.name}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Active Honk Overlay Notification */}
+      {activeHonk && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 28,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'linear-gradient(135deg, rgba(255, 170, 0, 0.95), rgba(255, 51, 102, 0.95))',
+            color: '#fff',
+            padding: '12px 28px',
+            borderRadius: 30,
+            boxShadow: '0 12px 40px rgba(255, 170, 0, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 14,
+            zIndex: 10000,
+            animation: 'pulseGlow 0.4s infinite ease-in-out',
+            border: '2px solid #fff',
+          }}
+        >
+          <span style={{ fontSize: '2rem' }}>📢</span>
+          <div>
+            <div style={{ fontWeight: 900, fontSize: '1.2rem', letterSpacing: 0.5 }}>
+              HONK HONK!
+            </div>
+            <div style={{ fontSize: '0.82rem', opacity: 0.95 }}>
+              <strong>{activeHonk.player?.name}</strong> is waiting for you to pick a game!
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -87,8 +87,22 @@ function generateRoomCode() {
   return code;
 }
 
+function getRoomLeaderId(room) {
+  if (!room || !room.players) return null;
+  let leader = null;
+  for (const p of room.players.values()) {
+    if (p.connected) {
+      if (!leader || p.playerIndex < leader.playerIndex) {
+        leader = p;
+      }
+    }
+  }
+  return leader ? leader.id : null;
+}
+
 // Helper to return public player DTO without leaking socketId or private tokens
-function toPublicPlayer(p) {
+function toPublicPlayer(p, room = null) {
+  const leaderId = room ? getRoomLeaderId(room) : null;
   return {
     id: p.id,
     playerIndex: p.playerIndex,
@@ -96,7 +110,8 @@ function toPublicPlayer(p) {
     color: p.color,
     bg: p.bg,
     avatar: p.avatar,
-    connected: p.connected
+    connected: p.connected,
+    isLeader: leaderId ? p.id === leaderId : p.playerIndex === 1
   };
 }
 
@@ -107,6 +122,17 @@ function broadcastToDisplays(room, event, data, skipSocketId = null) {
     if (skipSocketId && displayId === skipSocketId) continue;
     io.to(displayId).emit(event, data);
   }
+}
+
+// Helper to broadcast player roster updates to all displays and controllers in a room
+function broadcastPlayersUpdated(room, eventType, targetPlayer = null) {
+  if (!room) return;
+  const publicPlayerList = Array.from(room.players.values()).map((p) => toPublicPlayer(p, room));
+  io.to(room.code).emit('room:players_updated', {
+    players: publicPlayerList,
+    event: eventType,
+    targetPlayer: targetPlayer ? toPublicPlayer(targetPlayer, room) : null
+  });
 }
 
 // Authoritative Consolidated API Endpoints
@@ -297,9 +323,10 @@ io.on('connection', (socket) => {
     const room = rooms.get(roomCode);
     const meta = socketToMeta.get(socket.id);
 
-    // Only authorized room owner can change game mode
+    // Only authorized room owner OR room leader (Player 1 / lowest active player) can change game mode
     const isOwner = meta?.isOwner || room?.ownerSocketId === socket.id || room?.hostSocketId === socket.id;
-    if (!room || !isOwner) {
+    const isLeader = meta?.role === 'player' && (getRoomLeaderId(room) === meta?.sessionId || meta?.playerIndex === 1);
+    if (!room || (!isOwner && !isLeader)) {
       if (typeof callback === 'function') callback({ success: false, error: 'Not room owner or room not found' });
       return;
     }
@@ -357,6 +384,170 @@ io.on('connection', (socket) => {
     // Broadcast to all controllers and displays in room
     io.to(roomCode).emit('game:changed', { gameId });
     if (typeof callback === 'function') callback({ success: true, activeGame: gameId });
+  });
+
+  // AirConsole-style Phone-Driven TV Navigation
+  socket.on('room:navigate_menu', ({ action, gameId } = {}, callback) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    const meta = socketToMeta.get(socket.id);
+    if (!room) {
+      if (typeof callback === 'function') callback({ success: false, error: 'Room not found' });
+      return;
+    }
+
+    const isOwner = meta?.isOwner || room?.ownerSocketId === socket.id;
+    const isLeader = meta?.role === 'player' && (getRoomLeaderId(room) === meta?.sessionId || meta?.playerIndex === 1);
+
+    if (action === 'HIGHLIGHT' || action === 'SELECT') {
+      if (gameId && ALLOWED_GAMES.has(gameId)) {
+        room.highlightedGame = gameId;
+        const sender = meta?.role === 'player' ? room.players.get(meta.sessionId) : null;
+        io.to(roomCode).emit('room:menu_navigated', {
+          action: 'HIGHLIGHT',
+          gameId,
+          byPlayer: sender ? toPublicPlayer(sender, room) : null
+        });
+        if (typeof callback === 'function') callback({ success: true, gameId });
+      }
+      return;
+    }
+
+    if (action === 'LAUNCH') {
+      if (!isOwner && !isLeader) {
+        if (typeof callback === 'function') callback({ success: false, error: 'Only VIP room leader or host can launch games' });
+        return;
+      }
+      if (!gameId || !ALLOWED_GAMES.has(gameId)) {
+        if (typeof callback === 'function') callback({ success: false, error: 'Invalid gameId' });
+        return;
+      }
+
+      if (room.activeGame === 'pong' && gameId !== 'pong' && room.pong) {
+        room.pong.destroy();
+        room.pong = null;
+      }
+
+      room.activeGame = gameId;
+      console.log(`[GAME SWITCH VIA PHONE] Room ${roomCode} launched ${gameId} by ${meta?.sessionId || socket.id}`);
+
+      if (gameId === 'pong') {
+        if (room.pong) room.pong.destroy();
+        room.pong = new PongEngine(
+          roomCode,
+          (event, data) => broadcastToDisplays(room, event, data),
+          room.players,
+          (event, data) => io.to(roomCode).emit(event, data)
+        );
+      }
+
+      if (room.players) {
+        for (const p of room.players.values()) {
+          broadcastToDisplays(room, 'controller:input', {
+            type: 'JOYSTICK',
+            x: 0,
+            y: 0,
+            playerId: p.id,
+            playerIndex: p.playerIndex,
+            serverTimestamp: Date.now()
+          });
+          ['A', 'B', 'ACCEL', 'BRAKE', 'NITRO', 'DRIFT'].forEach((btn) => {
+            broadcastToDisplays(room, 'controller:input', {
+              type: 'BTN_UP',
+              btn,
+              playerId: p.id,
+              playerIndex: p.playerIndex,
+              serverTimestamp: Date.now()
+            });
+          });
+        }
+      }
+
+      io.to(roomCode).emit('game:changed', { gameId });
+      if (typeof callback === 'function') callback({ success: true, activeGame: gameId });
+      return;
+    }
+
+    if (action === 'RETURN_TO_LOBBY') {
+      if (!isOwner && !isLeader) {
+        if (typeof callback === 'function') callback({ success: false, error: 'Only VIP room leader or host can return to lobby' });
+        return;
+      }
+      if (room.activeGame === 'pong' && room.pong) {
+        room.pong.destroy();
+        room.pong = null;
+      }
+      room.activeGame = 'lobby';
+      io.to(roomCode).emit('game:changed', { gameId: 'lobby' });
+      if (typeof callback === 'function') callback({ success: true, activeGame: 'lobby' });
+      return;
+    }
+  });
+
+  // Interactive Couch Reaction Emojis
+  socket.on('party:reaction', ({ emoji } = {}) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    const meta = socketToMeta.get(socket.id);
+    if (!room || !emoji || typeof emoji !== 'string') return;
+
+    // Rate-limit reactions: max 6 per 2 seconds per socket
+    if (isRateLimited(socket.id + ':react', 6)) return;
+
+    const sender = meta?.role === 'player' ? room.players.get(meta.sessionId) : null;
+    const cleanEmoji = emoji.slice(0, 4);
+
+    io.to(roomCode).emit('party:reaction', {
+      id: crypto.randomUUID(),
+      emoji: cleanEmoji,
+      player: sender ? toPublicPlayer(sender, room) : { name: 'Player', color: '#00F0FF' },
+      x: 10 + Math.random() * 80, // percentage 10% - 90% across screen width
+      timestamp: Date.now()
+    });
+  });
+
+  // Interactive Honk / Buzzer from waiting friends (AirConsole Honk)
+  socket.on('party:honk', () => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    const meta = socketToMeta.get(socket.id);
+    if (!room) return;
+
+    // Rate-limit honks: max 4 per 2 seconds
+    if (isRateLimited(socket.id + ':honk', 4)) return;
+
+    const sender = meta?.role === 'player' ? room.players.get(meta.sessionId) : null;
+    io.to(roomCode).emit('party:honk', {
+      id: crypto.randomUUID(),
+      player: sender ? toPublicPlayer(sender, room) : { name: 'Friend', color: '#00F0FF' },
+      timestamp: Date.now()
+    });
+  });
+
+  // Profile update from mobile controller (AirConsole profile edit)
+  socket.on('player:update_profile', ({ name, avatar } = {}, callback) => {
+    const roomCode = socketToRoom.get(socket.id);
+    const room = rooms.get(roomCode);
+    const meta = socketToMeta.get(socket.id);
+    if (!room || meta?.role !== 'player') {
+      if (typeof callback === 'function') callback({ success: false, error: 'Not in a room' });
+      return;
+    }
+    const player = room.players.get(meta.sessionId);
+    if (!player) {
+      if (typeof callback === 'function') callback({ success: false, error: 'Player not found' });
+      return;
+    }
+    if (typeof name === 'string' && name.trim()) {
+      player.name = name.trim().slice(0, 15);
+    }
+    if (typeof avatar === 'string' && avatar.trim()) {
+      player.avatar = avatar.trim().slice(0, 4);
+    }
+    broadcastPlayersUpdated(room, 'profile_updated', player);
+    if (typeof callback === 'function') {
+      callback({ success: true, player: toPublicPlayer(player, room) });
+    }
   });
 
   socket.on('pong:action', ({ action } = {}) => {
@@ -450,11 +641,7 @@ io.on('connection', (socket) => {
     room.players.delete(targetPlayerId);
     console.log(`[PLAYER KICKED] ${player.name} from Room ${roomCode}`);
 
-    const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-    broadcastToDisplays(room, 'room:players_updated', {
-      players: publicPlayerList,
-      event: 'kick',
-    });
+    broadcastPlayersUpdated(room, 'kick');
   });
 
   // --- CONTROLLER HANDLERS ---
@@ -543,20 +730,15 @@ io.on('connection', (socket) => {
     socketToMeta.set(socket.id, { role: 'player', sessionId: player.id, playerIndex: player.playerIndex });
     socket.join(cleanCode);
 
-    // Notify all room displays with sanitized public player DTOs
-    const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-    broadcastToDisplays(room, 'room:players_updated', {
-      players: publicPlayerList,
-      event: 'join',
-      targetPlayer: toPublicPlayer(player)
-    });
+    // Notify all room displays and controllers with sanitized public player DTOs
+    broadcastPlayersUpdated(room, 'join', player);
 
     if (typeof callback === 'function') {
       callback({
         success: true,
         roomCode: cleanCode,
         sessionToken: player.id,
-        player: toPublicPlayer(player),
+        player: toPublicPlayer(player, room),
         activeGame: room.activeGame
       });
     }
@@ -776,13 +958,8 @@ io.on('connection', (socket) => {
           });
         });
 
-        // Broadcast updated roster to all displays
-        const publicPlayerList = Array.from(room.players.values()).map(toPublicPlayer);
-        broadcastToDisplays(room, 'room:players_updated', {
-          players: publicPlayerList,
-          event: 'leave',
-          targetPlayer: toPublicPlayer(player)
-        });
+        // Broadcast updated roster to all displays and controllers
+        broadcastPlayersUpdated(room, 'leave', player);
 
         // Start 60-second player disconnect grace period
         if (player.disconnectTimeout) clearTimeout(player.disconnectTimeout);
@@ -793,12 +970,7 @@ io.on('connection', (socket) => {
             if (!p.connected) {
               currentRoom.players.delete(player.id);
               console.log(`[PLAYER PRUNED] Pruned expired disconnected player ${p.name} (P${p.playerIndex}) from Room ${roomCode}`);
-              const updatedList = Array.from(currentRoom.players.values()).map(toPublicPlayer);
-              broadcastToDisplays(currentRoom, 'room:players_updated', {
-                players: updatedList,
-                event: 'prune',
-                targetPlayer: toPublicPlayer(p)
-              });
+              broadcastPlayersUpdated(currentRoom, 'prune', p);
             }
           }
         }, 60000);

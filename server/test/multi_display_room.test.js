@@ -339,5 +339,86 @@ describe('Multi-Display Room Architecture & Live Socket Integration Tests', () =
     const btnUpAccel = flushedInputs.find((ev) => ev.type === 'BTN_UP' && ev.btn === 'ACCEL');
     assert.ok(btnUpAccel, 'Host display must receive BTN_UP on game switch for held buttons');
   });
+
+  test('VIP Room Leader (P1) can highlight and launch game from smartphone', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    const p1 = createClient();
+    await waitConnect(p1);
+    const p1Join = await new Promise((r) => p1.emit('room:join', { roomCode, name: 'Leader Alice' }, r));
+    assert.equal(p1Join.success, true);
+    assert.equal(p1Join.player.isLeader, true);
+
+    // 1. P1 highlights a game
+    const navPromise = new Promise((resolve) => {
+      host.once('room:menu_navigated', (data) => resolve(data));
+    });
+    const highlightRes = await new Promise((r) => p1.emit('room:navigate_menu', { action: 'HIGHLIGHT', gameId: 'pong' }, r));
+    assert.equal(highlightRes.success, true);
+
+    const navEvent = await navPromise;
+    assert.equal(navEvent.action, 'HIGHLIGHT');
+    assert.equal(navEvent.gameId, 'pong');
+    assert.equal(navEvent.byPlayer.name, 'Leader Alice');
+
+    // 2. P1 launches the game from phone
+    const gameChangedPromise = new Promise((resolve) => {
+      host.once('game:changed', (data) => resolve(data));
+    });
+    const launchRes = await new Promise((r) => p1.emit('room:navigate_menu', { action: 'LAUNCH', gameId: 'tank' }, r));
+    assert.equal(launchRes.success, true);
+
+    const changedEvent = await gameChangedPromise;
+    assert.equal(changedEvent.gameId, 'tank');
+
+    const room = rooms.get(roomCode);
+    assert.equal(room.activeGame, 'tank');
+  });
+
+  test('Non-leader player (P2) cannot launch games via phone navigation', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    const p1 = createClient();
+    await waitConnect(p1);
+    await new Promise((r) => p1.emit('room:join', { roomCode, name: 'P1' }, r));
+
+    const p2 = createClient();
+    await waitConnect(p2);
+    const p2Join = await new Promise((r) => p2.emit('room:join', { roomCode, name: 'P2' }, r));
+    assert.equal(p2Join.player.isLeader, false);
+
+    // P2 attempts to launch game
+    const launchRes = await new Promise((r) => p2.emit('room:navigate_menu', { action: 'LAUNCH', gameId: 'quiz' }, r));
+    assert.equal(launchRes.success, false);
+    assert.match(launchRes.error, /Only VIP room leader/);
+  });
+
+  test('Players can broadcast party reactions to TV screen with player info', async () => {
+    const host = createClient();
+    await waitConnect(host);
+    const createRes = await new Promise((r) => host.emit('room:create', {}, r));
+    const roomCode = createRes.roomCode;
+
+    const p1 = createClient();
+    await waitConnect(p1);
+    await new Promise((r) => p1.emit('room:join', { roomCode, name: 'Reactor' }, r));
+
+    const reactionPromise = new Promise((resolve) => {
+      host.once('party:reaction', (data) => resolve(data));
+    });
+
+    p1.emit('party:reaction', { emoji: '🔥' });
+    const reaction = await reactionPromise;
+
+    assert.equal(reaction.emoji, '🔥');
+    assert.equal(reaction.player.name, 'Reactor');
+    assert.ok(reaction.x >= 10 && reaction.x <= 90);
+  });
 });
 
