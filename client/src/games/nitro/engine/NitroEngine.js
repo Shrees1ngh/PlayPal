@@ -11,6 +11,8 @@ import { Vehicle } from './Vehicle';
 import { RivalVehicle } from './RivalVehicle';
 import { FollowCamera } from './FollowCamera';
 import { InputController } from './InputController';
+import { EngineAudio } from './EngineAudio';
+import { DriftSmokeFX } from './DriftSmokeFX';
 
 // Shared View Pack & Rubber-Banding Constants
 export const MAX_PACK_GAP = 45.0; // Max allowed distance between leader and lagging cars (meters)
@@ -207,7 +209,7 @@ export class NitroEngine {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 0.95;
+      this.renderer.toneMappingExposure = 0.90;
 
       this.renderer.domElement.style.width = '100%';
       this.renderer.domElement.style.height = '100%';
@@ -221,7 +223,7 @@ export class NitroEngine {
       const roomEnv = new RoomEnvironment();
       this.environmentTexture = pmremGenerator.fromScene(roomEnv, 0.04).texture;
       this.scene.environment = this.environmentTexture;
-      this.scene.environmentIntensity = 0.25;
+      this.scene.environmentIntensity = 0.45;
       roomEnv.dispose();
       pmremGenerator.dispose();
 
@@ -242,11 +244,12 @@ export class NitroEngine {
       const renderPass = new RenderPass(this.scene, this.camera1);
       this.composer.addPass(renderPass);
 
+      // Calibrated Bloom: Only high-energy nitro flame/sparks trigger bloom, no car body blowout
       const bloomPass = new UnrealBloomPass(
         new THREE.Vector2(width, height),
-        0.18,
-        0.35,
-        1.25
+        0.08,
+        0.25,
+        1.45
       );
       this.composer.addPass(bloomPass);
 
@@ -256,6 +259,8 @@ export class NitroEngine {
       // 5. Initialize Subsystems
       this.particleSystem = new ParticleSystem(this.scene);
       this.skidmarkSystem = new SkidmarkSystem(this.scene);
+      this.driftSmoke = new DriftSmokeFX(this.scene);
+      this.engineAudio = new EngineAudio();
       this.track = new CanyonTrack(this.scene);
 
       // Initialize Player Vehicle with onLoaded callback
@@ -389,6 +394,9 @@ export class NitroEngine {
 
   setPaused(paused) {
     this.isPaused = Boolean(paused);
+    if (this.engineAudio) {
+      this.engineAudio.setPaused(this.isPaused);
+    }
   }
 
   setPlayerColor(color) {
@@ -940,6 +948,12 @@ export class NitroEngine {
     if (this.inputController) {
       this.inputController.resetMobileInputs();
     }
+    if (this.driftSmoke) {
+      this.driftSmoke.clear();
+    }
+    if (this.engineAudio) {
+      this.engineAudio.setRaceActive(false);
+    }
     if (this.rival) {
       this.rival.reset(0.005);
       this.rival.finished = false;
@@ -1147,6 +1161,20 @@ export class NitroEngine {
 
             entry.vehicle.update(this.FIXED_DT, input, this.track);
 
+            if (this.driftSmoke && (entry.vehicle.isDrifting || (input && input.brake > 0.5 && Math.abs(entry.vehicle.speed) > 8.0))) {
+              const rearL = new THREE.Vector3(-0.94, 0.05, -1.35)
+                .applyAxisAngle(new THREE.Vector3(0, 1, 0), entry.vehicle.heading)
+                .add(entry.vehicle.position);
+              const rearR = new THREE.Vector3(0.94, 0.05, -1.35)
+                .applyAxisAngle(new THREE.Vector3(0, 1, 0), entry.vehicle.heading)
+                .add(entry.vehicle.position);
+              const driftIntensity = entry.vehicle.isDrifting
+                ? Math.min(1.0, Math.max(0.3, Math.abs(entry.vehicle.lateralVelocity || 0) / 6.0))
+                : 0.45;
+              this.driftSmoke.emit(rearL, driftIntensity, entry.vehicle.speed);
+              this.driftSmoke.emit(rearR, driftIntensity, entry.vehicle.speed);
+            }
+
             if (this.track && this.track.curve) {
               const pInfo = this.track.getTrackTelemetry(entry.vehicle.position, entry.vehicle.trackCache);
               if (pInfo) {
@@ -1312,6 +1340,9 @@ export class NitroEngine {
 
           this.particleSystem.update(this.FIXED_DT);
           this.skidmarkSystem.update(this.FIXED_DT);
+          if (this.driftSmoke) {
+            this.driftSmoke.update(this.FIXED_DT);
+          }
           this.accumulator -= this.FIXED_DT;
         }
       } else {
@@ -1440,6 +1471,12 @@ export class NitroEngine {
                     .applyAxisAngle(new THREE.Vector3(0, 1, 0), localEntry.vehicle.heading)
                     .add(localEntry.vehicle.position);
 
+                  if (this.driftSmoke) {
+                    const driftIntensity = Math.min(1.0, Math.max(0.3, Math.abs(localEntry.vehicle.lateralVelocity || 0) / 6.0));
+                    this.driftSmoke.emit(rearL, driftIntensity, localEntry.vehicle.speed);
+                    this.driftSmoke.emit(rearR, driftIntensity, localEntry.vehicle.speed);
+                  }
+
                   if (this.particleSystem && Math.random() < 0.4) {
                     this.particleSystem.emitSmoke(rearL.x, rearL.y, rearL.z, null, 0.5);
                     this.particleSystem.emitSmoke(rearR.x, rearR.y, rearR.z, null, 0.5);
@@ -1471,6 +1508,9 @@ export class NitroEngine {
         }
         this.particleSystem.update(dt);
         this.skidmarkSystem.update(dt);
+        if (this.driftSmoke) {
+          this.driftSmoke.update(dt);
+        }
       }
 
       // Invulnerable ghost flicker visual handling
@@ -1510,6 +1550,26 @@ export class NitroEngine {
       }
       if (this.track && typeof this.track.updateShadows === 'function') {
         this.track.updateShadows(leaderEntry.vehicle.position);
+      }
+    }
+
+    // Procedural Web Audio Update (Synthesizes RPM, exhaust transients, tire slip & wind for focused car)
+    if (this.engineAudio) {
+      const isRaceActive = this.raceState === 'RACING';
+      this.engineAudio.setRaceActive(isRaceActive);
+      this.engineAudio.setPaused(this.isPaused);
+
+      const focusIdx = Math.max(0, Math.min(this.vehicles.length - 1, this.focusVehicleIndex ?? 0));
+      const focusedEntry = this.vehicles[focusIdx] || this.vehicles[0];
+      if (focusedEntry && focusedEntry.vehicle) {
+        const v = focusedEntry.vehicle;
+        this.engineAudio.update({
+          speedMps: v.speed || 0,
+          throttle: v.currentThrottle || 0,
+          isDrifting: Boolean(v.isDrifting),
+          lateralSpeed: v.lateralVelocity || 0,
+          isNitroActive: Boolean(v.isNitroActive),
+        }, dt);
       }
     }
 
@@ -1892,6 +1952,16 @@ export class NitroEngine {
 
     if (this.skidmarkSystem && typeof this.skidmarkSystem.dispose === 'function') {
       this.skidmarkSystem.dispose();
+    }
+
+    if (this.driftSmoke && typeof this.driftSmoke.dispose === 'function') {
+      this.driftSmoke.dispose();
+      this.driftSmoke = null;
+    }
+
+    if (this.engineAudio && typeof this.engineAudio.dispose === 'function') {
+      this.engineAudio.dispose();
+      this.engineAudio = null;
     }
 
     if (this.composer) {

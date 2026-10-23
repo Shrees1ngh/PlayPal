@@ -170,9 +170,15 @@ export class CanyonTrack {
 
       // Procedural aggregate noise
       const n1 = Math.sin(x * 0.45) * Math.cos(y * 0.45) * 18;
-      const n2 = (Math.random() - 0.5) * 28;
-      const stoneSpeck = Math.random() < 0.08 ? 35 : Math.random() < 0.03 ? -25 : 0;
-      const brightness = Math.max(22, Math.min(65, 38 + n1 * 0.2 + n2 + stoneSpeck));
+      const n2 = (Math.random() - 0.5) * 26;
+      const stoneSpeck = Math.random() < 0.08 ? 32 : Math.random() < 0.03 ? -22 : 0;
+      let brightness = Math.max(22, Math.min(65, 38 + n1 * 0.2 + n2 + stoneSpeck));
+
+      // Dark rubber racing grooves along the tire tracks (simulating laid rubber)
+      const dL1 = Math.abs((x / size) - 0.28);
+      const dL2 = Math.abs((x / size) - 0.72);
+      const tireGroove = (Math.exp(-dL1 * dL1 * 90) + Math.exp(-dL2 * dL2 * 90)) * 12;
+      brightness = Math.max(16, brightness - tireGroove);
 
       const idx = i * 4;
       data[idx] = brightness;         // R
@@ -333,38 +339,39 @@ export class CanyonTrack {
     const segments = this.sampleCount;
     const halfW = this.roadWidth / 2;
 
-    // Realistic PBR Asphalt Material - Matte, dark, non-metallic
+    // Realistic PBR Asphalt Material - Matte, deep slate, non-metallic
     const asphaltMat = new THREE.MeshStandardMaterial({
+      color: 0x32353c,
       map: this.asphaltDiffMap,
       normalMap: this.asphaltNormMap,
-      normalScale: new THREE.Vector2(0.6, 0.6),
+      normalScale: new THREE.Vector2(0.5, 0.5),
       roughnessMap: this.asphaltRoughMap,
-      roughness: 0.96,
-      metalness: 0.0,
+      roughness: 0.94,
+      metalness: 0.02,
     });
     this.trackDisposable({ material: asphaltMat });
 
-    // Lit Highway Markings - Matte realistic road paint (no blinding specular glare)
+    // Highway Markings - Matte realistic road paint (no blinding specular glare)
     const yellowLineMat = new THREE.MeshStandardMaterial({
-      color: 0xdf9e16,
-      roughness: 0.85,
+      color: 0xcc9216,
+      roughness: 0.90,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.trackDisposable({ material: yellowLineMat });
 
     const whiteLineMat = new THREE.MeshStandardMaterial({
-      color: 0xc4c9d4,
-      roughness: 0.85,
+      color: 0xc6cbd6,
+      roughness: 0.88,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
     this.trackDisposable({ material: whiteLineMat });
 
     const shoulderMat = new THREE.MeshStandardMaterial({
-      color: 0x8a321e, // Red gravel shoulder
-      roughness: 0.95,
-      metalness: 0.0,
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.04,
     });
     this.trackDisposable({ material: shoulderMat });
 
@@ -438,7 +445,12 @@ export class CanyonTrack {
         whiteIndicesR.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
       }
 
-      // Road Shoulders (1.0m red rumble strip apron on both sides)
+      // Road Shoulders (1.0m alternating red-and-white FIA racing rumble kerb)
+      const isRed = Math.floor(t * 160) % 2 === 0;
+      const cr = isRed ? 0.88 : 0.95;
+      const cg = isRed ? 0.14 : 0.96;
+      const cb = isRed ? 0.14 : 0.98;
+
       const sL1 = pt.clone().addScaledVector(binormal, -halfW - 1.0);
       const sL2 = roadL;
       const sR1 = roadR;
@@ -446,10 +458,18 @@ export class CanyonTrack {
 
       const svi = i * 4;
       shoulderVerts.push(
-        sL1.x, sL1.y - 0.04, sL1.z,
-        sL2.x, sL2.y + 0.01, sL2.z,
-        sR1.x, sR1.y + 0.01, sR1.z,
-        sR2.x, sR2.y - 0.04, sR2.z
+        sL1.x, sL1.y + 0.045, sL1.z, // 4.5cm elevated beveled curb
+        sL2.x, sL2.y + 0.015, sL2.z,
+        sR1.x, sR1.y + 0.015, sR1.z,
+        sR2.x, sR2.y + 0.045, sR2.z
+      );
+
+      if (!this._shoulderColors) this._shoulderColors = [];
+      this._shoulderColors.push(
+        cr, cg, cb,
+        cr, cg, cb,
+        cr, cg, cb,
+        cr, cg, cb
       );
 
       if (i < segments) {
@@ -505,15 +525,66 @@ export class CanyonTrack {
     this.scene.add(whiteMeshR);
     this.trackDisposable(whiteMeshR);
 
-    // Build Shoulder Apron
+    // Build Shoulder Apron with vertex colors
     const shoulderGeo = new THREE.BufferGeometry();
     shoulderGeo.setAttribute('position', new THREE.Float32BufferAttribute(shoulderVerts, 3));
+    shoulderGeo.setAttribute('color', new THREE.Float32BufferAttribute(this._shoulderColors || [], 3));
     shoulderGeo.setIndex(shoulderIndices);
     shoulderGeo.computeVertexNormals();
     const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
     shoulderMesh.receiveShadow = true;
     this.scene.add(shoulderMesh);
     this.trackDisposable(shoulderMesh);
+
+    // Build Chequered Start / Finish Line Ribbon across the road
+    const sfCanvas = document.createElement('canvas');
+    sfCanvas.width = 256;
+    sfCanvas.height = 64;
+    const sfCtx = sfCanvas.getContext('2d');
+    const cols = 16, rows = 4;
+    const cw = 256 / cols, ch = 64 / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        sfCtx.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#14171d';
+        sfCtx.fillRect(c * cw, r * ch, cw, ch);
+      }
+    }
+    const sfTex = new THREE.CanvasTexture(sfCanvas);
+    sfTex.wrapS = THREE.ClampToEdgeWrapping;
+    sfTex.wrapT = THREE.ClampToEdgeWrapping;
+    this.textures.push(sfTex);
+
+    const sfMat = new THREE.MeshStandardMaterial({
+      map: sfTex,
+      roughness: 0.85,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.trackDisposable({ material: sfMat });
+
+    const pt0 = this.curve.getPointAt(0);
+    const tan0 = this.curve.getTangentAt(0).normalize();
+    const bin0 = new THREE.Vector3().crossVectors(tan0, up).normalize();
+    const sfL_rear = pt0.clone().addScaledVector(bin0, -halfW).addScaledVector(tan0, -1.8);
+    const sfR_rear = pt0.clone().addScaledVector(bin0, halfW).addScaledVector(tan0, -1.8);
+    const sfL_front = pt0.clone().addScaledVector(bin0, -halfW).addScaledVector(tan0, 1.8);
+    const sfR_front = pt0.clone().addScaledVector(bin0, halfW).addScaledVector(tan0, 1.8);
+
+    const sfGeo = new THREE.BufferGeometry();
+    sfGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+      sfL_rear.x, sfL_rear.y + 0.032, sfL_rear.z,
+      sfR_rear.x, sfR_rear.y + 0.032, sfR_rear.z,
+      sfL_front.x, sfL_front.y + 0.032, sfL_front.z,
+      sfR_front.x, sfR_front.y + 0.032, sfR_front.z,
+    ], 3));
+    sfGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
+    sfGeo.setIndex([0, 1, 2, 1, 3, 2]);
+    sfGeo.computeVertexNormals();
+    const sfMesh = new THREE.Mesh(sfGeo, sfMat);
+    sfMesh.receiveShadow = true;
+    this.scene.add(sfMesh);
+    this.trackDisposable(sfMesh);
   }
 
   /**
@@ -522,16 +593,16 @@ export class CanyonTrack {
    */
   createGuardrails() {
     const railMat = new THREE.MeshStandardMaterial({
-      color: 0xdde5ee, // Bright galvanized zinc steel
-      metalness: 0.88,
-      roughness: 0.22,
+      color: 0xc8d2de, // Authentic galvanized zinc steel
+      metalness: 0.86,
+      roughness: 0.28,
       side: THREE.DoubleSide,
     });
     this.trackDisposable({ material: railMat });
 
     const postMat = new THREE.MeshStandardMaterial({
-      color: 0x474e59, // Dark steel I-beam posts
-      metalness: 0.75,
+      color: 0x3c424d, // Dark galvanized structural steel posts
+      metalness: 0.80,
       roughness: 0.45,
     });
     this.trackDisposable({ material: postMat });
@@ -545,29 +616,48 @@ export class CanyonTrack {
     const railVertsR = [];
     const railIndicesR = [];
 
-    // Continuous W-Beam Corrugated Ribbon on Left & Right (Offset 1.05m, flush with shoulder)
+    // Continuous 3D W-Beam Corrugated Profile: 5 cross-section vertices per segment
+    const profileOffsets = [
+      { y: 0.82, d: -0.04 },
+      { y: 0.70, d: 0.06 },
+      { y: 0.58, d: -0.03 },
+      { y: 0.46, d: 0.06 },
+      { y: 0.34, d: -0.04 },
+    ];
+
     for (let i = 0; i <= railSegments; i++) {
       const t = i / railSegments;
       const pt = this.curve.getPointAt(t % 1);
       const tangent = this.curve.getTangentAt(t % 1).normalize();
       const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
-      const posL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
-      const posR = pt.clone().addScaledVector(binormal, halfW + 1.05);
+      const baseL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
+      const baseR = pt.clone().addScaledVector(binormal, halfW + 1.05);
 
-      const vi = i * 2;
-      // Left rail quad strip (height 0.40m to 0.84m)
-      railVertsL.push(posL.x, posL.y + 0.38, posL.z);
-      railVertsL.push(posL.x, posL.y + 0.84, posL.z);
+      const vi = i * 5;
 
-      // Right rail quad strip
-      railVertsR.push(posR.x, posR.y + 0.38, posR.z);
-      railVertsR.push(posR.x, posR.y + 0.84, posR.z);
+      for (let p = 0; p < 5; p++) {
+        const prof = profileOffsets[p];
+        const vL = baseL.clone().addScaledVector(binormal, prof.d);
+        railVertsL.push(vL.x, vL.y + prof.y, vL.z);
+
+        const vR = baseR.clone().addScaledVector(binormal, -prof.d);
+        railVertsR.push(vR.x, vR.y + prof.y, vR.z);
+      }
 
       if (i < railSegments) {
-        // Both sides oriented inward
-        railIndicesL.push(vi, vi + 1, vi + 2, vi + 1, vi + 3, vi + 2);
-        railIndicesR.push(vi, vi + 2, vi + 1, vi + 1, vi + 2, vi + 3);
+        for (let p = 0; p < 4; p++) {
+          const a = vi + p;
+          const b = vi + p + 1;
+          const c = vi + 5 + p;
+          const d = vi + 5 + p + 1;
+
+          railIndicesL.push(a, b, c);
+          railIndicesL.push(b, d, c);
+
+          railIndicesR.push(a, c, b);
+          railIndicesR.push(b, c, d);
+        }
       }
     }
 
@@ -577,6 +667,7 @@ export class CanyonTrack {
     railGeoL.computeVertexNormals();
     const railMeshL = new THREE.Mesh(railGeoL, railMat);
     railMeshL.castShadow = true;
+    railMeshL.receiveShadow = true;
     this.scene.add(railMeshL);
     this.trackDisposable(railMeshL);
 
@@ -586,14 +677,16 @@ export class CanyonTrack {
     railGeoR.computeVertexNormals();
     const railMeshR = new THREE.Mesh(railGeoR, railMat);
     railMeshR.castShadow = true;
+    railMeshR.receiveShadow = true;
     this.scene.add(railMeshR);
     this.trackDisposable(railMeshR);
 
-    // Guardrail Support Posts using InstancedMesh (1 draw call for all posts)
-    const postCount = 90;
-    const postGeo = new THREE.BoxGeometry(0.12, 0.9, 0.12);
+    // Guardrail Support Posts using InstancedMesh (140 pairs = 280 posts along the 800m circuit)
+    const postCount = 140;
+    const postGeo = new THREE.BoxGeometry(0.12, 0.95, 0.12);
     const postInstanced = new THREE.InstancedMesh(postGeo, postMat, postCount * 2);
     postInstanced.castShadow = true;
+    postInstanced.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
     for (let p = 0; p < postCount; p++) {
@@ -602,7 +695,6 @@ export class CanyonTrack {
       const tangent = this.curve.getTangentAt(t).normalize();
       const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
-      // Left post
       const pL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
       dummy.position.set(pL.x, pL.y + 0.42, pL.z);
       dummy.rotation.set(0, 0, 0);
@@ -610,7 +702,6 @@ export class CanyonTrack {
       dummy.updateMatrix();
       postInstanced.setMatrixAt(p, dummy.matrix);
 
-      // Right post
       const pR = pt.clone().addScaledVector(binormal, halfW + 1.05);
       dummy.position.set(pR.x, pR.y + 0.42, pR.z);
       dummy.updateMatrix();
@@ -620,24 +711,63 @@ export class CanyonTrack {
     postInstanced.instanceMatrix.needsUpdate = true;
     this.scene.add(postInstanced);
     this.trackDisposable(postInstanced);
+
+    // High-visibility retroreflector markers on posts (Amber on right, white on left)
+    const refMatR = new THREE.MeshStandardMaterial({
+      color: 0xff9900,
+      emissive: 0xaa5500,
+      emissiveIntensity: 0.6,
+      roughness: 0.25,
+      metalness: 0.8,
+    });
+    this.trackDisposable({ material: refMatR });
+
+    const refMatL = new THREE.MeshStandardMaterial({
+      color: 0xedf2f7,
+      emissive: 0x8898aa,
+      emissiveIntensity: 0.5,
+      roughness: 0.25,
+      metalness: 0.8,
+    });
+    this.trackDisposable({ material: refMatL });
+
+    const refGeo = new THREE.BoxGeometry(0.06, 0.16, 0.03);
+    const refInstL = new THREE.InstancedMesh(refGeo, refMatL, postCount);
+    const refInstR = new THREE.InstancedMesh(refGeo, refMatR, postCount);
+
+    for (let p = 0; p < postCount; p++) {
+      const t = p / postCount;
+      const pt = this.curve.getPointAt(t);
+      const tangent = this.curve.getTangentAt(t).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
+
+      const pL = pt.clone().addScaledVector(binormal, -halfW - 1.05);
+      dummy.position.set(pL.x, pL.y + 0.68, pL.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      refInstL.setMatrixAt(p, dummy.matrix);
+
+      const pR = pt.clone().addScaledVector(binormal, halfW + 1.05);
+      dummy.position.set(pR.x, pR.y + 0.68, pR.z);
+      dummy.updateMatrix();
+      refInstR.setMatrixAt(p, dummy.matrix);
+    }
+    refInstL.instanceMatrix.needsUpdate = true;
+    refInstR.instanceMatrix.needsUpdate = true;
+    this.scene.add(refInstL);
+    this.scene.add(refInstR);
+    this.trackDisposable(refInstL);
+    this.trackDisposable(refInstR);
   }
 
   createCanyonMountains() {
-    // 1. Terrain that FOLLOWS the road height (replaces flat ground plane + verge mesh).
-    //    Road never goes underground and never floats in the air.
     this.createTerrain();
-
-    // 3. Low-Poly Alpine Pine Trees (Placed safely outside outer track curve)
     this.createAlpinePineTrees();
-
-    // 4. Grand Horizon Alpine Mountain Range (Cleanly outside track at radius 540m to 750m!)
     this.createHorizonMountainPanorama();
+    this.createInstancedBoulders();
   }
 
-  /**
-   * Height of the terrain at (x,z). Flat at road height near the road, then blends
-   * smoothly into gentle rolling hills far away. Used by terrain mesh AND props (trees).
-   */
   getGroundY(x, z) {
     const S = this.groundSamples;
     let best = 1e12;
@@ -649,30 +779,30 @@ export class CanyonTrack {
       if (d2 < best) { best = d2; by = S[i + 1]; }
     }
     const d = Math.sqrt(best);
-    const flat = this.roadWidth / 2 + 6.0;   // fully flat (at road height - 0.22m) 6m past road edge
-    const fade = 65;                          // then blend to natural hills over 65m
-    let t = Math.min(1, Math.max(0, (d - flat) / fade));
+    const flatDist = this.roadWidth / 2 + 5.5; // Flat verge 5.5m past road edge
+    const fadeDist = 60.0;                    // Hermite transition to rolling hills over 60m
+    let t = Math.min(1, Math.max(0, (d - flatDist) / fadeDist));
     t = t * t * (3 - 2 * t);
 
-    // gentle rolling hills, only away from the road; fade to 0 at terrain border
     const b = this.terrainBounds;
     const edge = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
-    let e = Math.min(1, Math.max(0, edge / 80));
+    let e = Math.min(1, Math.max(0, edge / 75));
     e = e * e * (3 - 2 * e);
-    const hills =
-      (Math.sin(x * 0.011 + 1.3) * Math.cos(z * 0.014) * 4.5 +
-       Math.sin(x * 0.027 + z * 0.019) * 2.0) * t * e;
 
-    // Anchor ground strictly to road elevation `by` so the terrain NEVER crosses or cuts into the road
-    return (by - 0.22) + hills;
+    const hills =
+      (Math.sin(x * 0.012 + 1.2) * Math.cos(z * 0.014) * 8.5 +
+       Math.sin(x * 0.024 + z * 0.018) * 4.2 +
+       Math.cos(x * 0.038 - z * 0.031) * 2.1) * t * e;
+
+    return (by - 0.06) + hills;
   }
 
   createTerrain() {
     this.groundSamples = [];
-    const pts = this.curve.getSpacedPoints(700);
+    const pts = this.curve.getSpacedPoints(750);
     pts.forEach((p) => this.groundSamples.push(p.x, p.y, p.z));
 
-    const minX = -420, maxX = 540, minZ = -340, maxZ = 350, cell = 5;
+    const minX = -450, maxX = 560, minZ = -360, maxZ = 370, cell = 4;
     this.terrainBounds = { minX, maxX, minZ, maxZ };
 
     const nx = Math.ceil((maxX - minX) / cell);
@@ -683,9 +813,11 @@ export class CanyonTrack {
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const grassA = new THREE.Color(0x4d7a3a);
-    const grassB = new THREE.Color(0x35572b);
-    const dirt = new THREE.Color(0x7a6a4f);
+
+    const turfDeep = new THREE.Color(0x284620);
+    const turfMeadow = new THREE.Color(0x3a652c);
+    const turfLoam = new THREE.Color(0x223a1a);
+    const turfRidge = new THREE.Color(0x564936);
     const tmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -694,145 +826,307 @@ export class CanyonTrack {
       const y = this.getGroundY(x, z);
       pos.setY(i, y);
 
-      // patchy grass colour + dirt on higher ground
-      const n = 0.5 + 0.5 * Math.sin(x * 0.05) * Math.cos(z * 0.043 + 1.0);
-      tmp.copy(grassA).lerp(grassB, n);
-      if (y > 3) tmp.lerp(dirt, Math.min(0.6, (y - 3) / 8));
-      colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+      const n1 = 0.5 + 0.5 * Math.sin(x * 0.035) * Math.cos(z * 0.032 + 0.8);
+      const n2 = 0.5 + 0.5 * Math.sin(x * 0.082 + 1.5) * Math.cos(z * 0.075);
+
+      tmp.copy(turfDeep).lerp(turfMeadow, n1 * 0.7 + n2 * 0.3);
+      if (y > 4.5) {
+        tmp.lerp(turfRidge, Math.min(0.55, (y - 4.5) / 10));
+      } else if (y < 0.5) {
+        tmp.lerp(turfLoam, 0.35);
+      }
+
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.95,
-      metalness: 0.0,
-      flatShading: true,
+      roughness: 0.94,
+      metalness: 0.02,
+      flatShading: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
     this.trackDisposable(mesh);
 
-    // Far-away base plane so the terrain border never shows the sky (positioned far below all road dips)
-    const baseGeo = new THREE.PlaneGeometry(3500, 3500);
+    const baseGeo = new THREE.PlaneGeometry(3600, 3600);
     baseGeo.rotateX(-Math.PI / 2);
-    const baseMat = new THREE.MeshStandardMaterial({ color: 0x35572b, roughness: 1, metalness: 0 });
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x1e361a,
+      roughness: 0.98,
+      metalness: 0.0,
+    });
     const base = new THREE.Mesh(baseGeo, baseMat);
-    base.position.y = -15.0;
+    base.position.y = -14.0;
     this.scene.add(base);
     this.trackDisposable(base);
   }
 
-  /**
-   * Instanced Evergreen Pine Trees placed safely on the outer side of the track
-   */
   createAlpinePineTrees() {
-    const foliageMat = new THREE.MeshStandardMaterial({
-      color: 0x1d441e, // Deep alpine fir green
-      roughness: 0.85,
-      metalness: 0.05,
-      flatShading: true,
+    const pineFoliageMat = new THREE.MeshStandardMaterial({
+      color: 0x163820,
+      roughness: 0.82,
+      metalness: 0.03,
+      flatShading: false,
     });
-    this.trackDisposable({ material: foliageMat });
+    this.trackDisposable({ material: pineFoliageMat });
 
-    const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0x483526, // Dark bark brown
-      roughness: 0.9,
+    const pineTrunkMat = new THREE.MeshStandardMaterial({
+      color: 0x3d2b1c,
+      roughness: 0.92,
       metalness: 0.02,
     });
-    this.trackDisposable({ material: trunkMat });
+    this.trackDisposable({ material: pineTrunkMat });
 
-    const treeCount = 70;
-    const coneGeo = new THREE.ConeGeometry(1.6, 4.5, 5);
-    const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 1.4, 5);
+    const oakFoliageMat = new THREE.MeshStandardMaterial({
+      color: 0x2b5e27,
+      roughness: 0.85,
+      metalness: 0.02,
+      flatShading: false,
+    });
+    this.trackDisposable({ material: oakFoliageMat });
 
-    const foliageInstanced = new THREE.InstancedMesh(coneGeo, foliageMat, treeCount);
-    const trunkInstanced = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-    foliageInstanced.castShadow = true;
-    trunkInstanced.castShadow = true;
+    const oakTrunkMat = new THREE.MeshStandardMaterial({
+      color: 0x483728,
+      roughness: 0.90,
+      metalness: 0.02,
+    });
+    this.trackDisposable({ material: oakTrunkMat });
 
-    const dummy = new THREE.Object3D();
+    const pineTiers = [
+      { r: 1.1, h: 2.2, y: 7.2 },
+      { r: 1.7, h: 2.5, y: 5.8 },
+      { r: 2.3, h: 2.8, y: 4.4 },
+      { r: 2.9, h: 3.0, y: 3.1 },
+      { r: 3.5, h: 3.2, y: 1.8 },
+    ];
+    const pineGeoParts = [];
+    pineTiers.forEach((tier) => {
+      const cGeo = new THREE.ConeGeometry(tier.r, tier.h, 8);
+      cGeo.translate(0, tier.y, 0);
+      pineGeoParts.push(cGeo);
+    });
+
+    let totalVerts = 0, totalIndices = 0;
+    pineGeoParts.forEach((g) => {
+      totalVerts += g.attributes.position.count;
+      totalIndices += g.index ? g.index.count : 0;
+    });
+    const pineFoliageGeo = new THREE.BufferGeometry();
+    const pinePos = new Float32Array(totalVerts * 3);
+    const pineIdx = new Uint32Array(totalIndices);
+    let vOffset = 0, iOffset = 0, vertCountOffset = 0;
+
+    pineGeoParts.forEach((g) => {
+      const p = g.attributes.position.array;
+      pinePos.set(p, vOffset);
+      if (g.index) {
+        for (let j = 0; j < g.index.count; j++) {
+          pineIdx[iOffset + j] = g.index.array[j] + vertCountOffset;
+        }
+        iOffset += g.index.count;
+      }
+      vertCountOffset += g.attributes.position.count;
+      vOffset += p.length;
+      g.dispose();
+    });
+    pineFoliageGeo.setAttribute('position', new THREE.BufferAttribute(pinePos, 3));
+    pineFoliageGeo.setIndex(new THREE.BufferAttribute(pineIdx, 1));
+    pineFoliageGeo.computeVertexNormals();
+
+    const pineTrunkGeo = new THREE.CylinderGeometry(0.18, 0.40, 7.2, 8);
+    pineTrunkGeo.translate(0, 3.6, 0);
+
+    const oakClusters = [
+      { r: 2.2, x: 0, y: 5.4, z: 0 },
+      { r: 1.7, x: 1.1, y: 4.6, z: 0.6 },
+      { r: 1.8, x: -1.0, y: 4.7, z: -0.5 },
+      { r: 1.6, x: 0.4, y: 4.5, z: -1.1 },
+    ];
+    const oakGeoParts = [];
+    oakClusters.forEach((cl) => {
+      const sGeo = new THREE.DodecahedronGeometry(cl.r, 1);
+      sGeo.translate(cl.x, cl.y, cl.z);
+      oakGeoParts.push(sGeo);
+    });
+    let oakTotalV = 0, oakTotalI = 0;
+    oakGeoParts.forEach((g) => {
+      oakTotalV += g.attributes.position.count;
+      oakTotalI += g.index ? g.index.count : 0;
+    });
+    const oakFoliageGeo = new THREE.BufferGeometry();
+    const oakPos = new Float32Array(oakTotalV * 3);
+    const oakIdx = new Uint32Array(oakTotalI);
+    let ovOffset = 0, oiOffset = 0, overtCountOffset = 0;
+
+    oakGeoParts.forEach((g) => {
+      const p = g.attributes.position.array;
+      oakPos.set(p, ovOffset);
+      if (g.index) {
+        for (let j = 0; j < g.index.count; j++) {
+          oakIdx[oiOffset + j] = g.index.array[j] + overtCountOffset;
+        }
+        oiOffset += g.index.count;
+      }
+      overtCountOffset += g.attributes.position.count;
+      ovOffset += p.length;
+      g.dispose();
+    });
+    oakFoliageGeo.setAttribute('position', new THREE.BufferAttribute(oakPos, 3));
+    oakFoliageGeo.setIndex(new THREE.BufferAttribute(oakIdx, 1));
+    oakFoliageGeo.computeVertexNormals();
+
+    const oakTrunkGeo = new THREE.CylinderGeometry(0.24, 0.42, 4.4, 8);
+    oakTrunkGeo.translate(0, 2.2, 0);
+
+    const pineCount = 360;
+    const oakCount = 190;
+
+    const pineFoliageInst = new THREE.InstancedMesh(pineFoliageGeo, pineFoliageMat, pineCount);
+    const pineTrunkInst = new THREE.InstancedMesh(pineTrunkGeo, pineTrunkMat, pineCount);
+    const oakFoliageInst = new THREE.InstancedMesh(oakFoliageGeo, oakFoliageMat, oakCount);
+    const oakTrunkInst = new THREE.InstancedMesh(oakTrunkGeo, oakTrunkMat, oakCount);
+
+    pineFoliageInst.castShadow = true;
+    pineTrunkInst.castShadow = true;
+    oakFoliageInst.castShadow = true;
+    oakTrunkInst.castShadow = true;
+
+    const placedPine = [];
+    const placedOak = [];
+    const minSafeDist = this.roadWidth / 2 + 7.2;
     const up = new THREE.Vector3(0, 1, 0);
 
-    const placedPositions = [];
-    const minSafeDist = this.roadWidth / 2 + 6.5; // strictly 13.5m+ from road center
+    let seed = 42;
+    const rnd = () => {
+      seed = (seed * 9301 + 49297) % 233280;
+      return seed / 233280;
+    };
 
-    for (let i = 0; i < 220 && placedPositions.length < treeCount; i++) {
-      const t = (i / 110) % 1;
+    // 1. Road-flanking trees (tree-tunnel effect)
+    for (let i = 0; i < 280; i++) {
+      const t = (i / 280);
       const pt = this.curve.getPointAt(t);
       const tangent = this.curve.getTangentAt(t).normalize();
       const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
       for (const side of [1, -1]) {
-        if (placedPositions.length >= treeCount) break;
-        const offsetDist = this.roadWidth / 2 + 8.5 + (i % 5) * 3.5;
-        const candidatePos = pt.clone().addScaledVector(binormal, side * offsetDist);
+        const offsetDist = minSafeDist + 1.5 + rnd() * 12.0;
+        const candidate = pt.clone().addScaledVector(binormal, side * offsetDist);
+        candidate.x += (rnd() - 0.5) * 4.0;
+        candidate.z += (rnd() - 0.5) * 4.0;
 
-        // Verify distance against ENTIRE track circuit
-        const telem = this.getTrackTelemetry(candidatePos);
+        const telem = this.getTrackTelemetry(candidate);
         if (telem) {
-          const dCenterline = Math.abs(telem.lateralDist);
-          const dEuclidean = Math.hypot(candidatePos.x - telem.trackPoint.x, candidatePos.z - telem.trackPoint.z);
-          if (dCenterline >= minSafeDist && dEuclidean >= minSafeDist) {
-            placedPositions.push(candidatePos);
+          const dCenter = Math.abs(telem.lateralDist);
+          const dEuc = Math.hypot(candidate.x - telem.trackPoint.x, candidate.z - telem.trackPoint.z);
+          if (dCenter >= minSafeDist && dEuc >= minSafeDist) {
+            const isPine = rnd() < 0.65;
+            if (isPine && placedPine.length < pineCount) {
+              placedPine.push({ pos: candidate, scale: 0.85 + rnd() * 0.45, rotY: rnd() * Math.PI * 2 });
+            } else if (!isPine && placedOak.length < oakCount) {
+              placedOak.push({ pos: candidate, scale: 0.82 + rnd() * 0.40, rotY: rnd() * Math.PI * 2 });
+            }
           }
         }
       }
     }
 
-    for (let i = 0; i < treeCount; i++) {
-      const treePos = placedPositions[i] || new THREE.Vector3(9999, -999, 9999);
-      const treeScale = 0.85 + (i % 4) * 0.12;
+    // 2. Rolling forest groves and distant stands
+    for (let i = 0; i < 400 && (placedPine.length < pineCount || placedOak.length < oakCount); i++) {
+      const t = (i / 200) % 1;
+      const pt = this.curve.getPointAt(t);
+      const tangent = this.curve.getTangentAt(t).normalize();
+      const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
-      // Trunk matrix
-      const gy = this.getGroundY(treePos.x, treePos.z);
-      dummy.position.set(treePos.x, gy + 0.6 * treeScale, treePos.z);
-      dummy.scale.set(treeScale, treeScale, treeScale);
-      dummy.rotation.set(0, (i * 1.3), 0);
-      dummy.updateMatrix();
-      trunkInstanced.setMatrixAt(i, dummy.matrix);
+      const side = (i % 2 === 0 ? 1 : -1);
+      const offsetDist = 26.0 + rnd() * 110.0;
+      const candidate = pt.clone().addScaledVector(binormal, side * offsetDist);
+      candidate.x += (rnd() - 0.5) * 12.0;
+      candidate.z += (rnd() - 0.5) * 12.0;
 
-      // Foliage matrix
-      dummy.position.set(treePos.x, gy + (0.6 + 2.2) * treeScale, treePos.z);
-      dummy.scale.set(treeScale, treeScale, treeScale);
-      dummy.updateMatrix();
-      foliageInstanced.setMatrixAt(i, dummy.matrix);
+      const telem = this.getTrackTelemetry(candidate);
+      if (telem) {
+        const dCenter = Math.abs(telem.lateralDist);
+        const dEuc = Math.hypot(candidate.x - telem.trackPoint.x, candidate.z - telem.trackPoint.z);
+        if (dCenter >= minSafeDist + 4.0 && dEuc >= minSafeDist + 4.0) {
+          const isPine = rnd() < 0.68;
+          if (isPine && placedPine.length < pineCount) {
+            placedPine.push({ pos: candidate, scale: 0.90 + rnd() * 0.50, rotY: rnd() * Math.PI * 2 });
+          } else if (!isPine && placedOak.length < oakCount) {
+            placedOak.push({ pos: candidate, scale: 0.85 + rnd() * 0.45, rotY: rnd() * Math.PI * 2 });
+          }
+        }
+      }
     }
 
-    foliageInstanced.instanceMatrix.needsUpdate = true;
-    trunkInstanced.instanceMatrix.needsUpdate = true;
-    this.scene.add(foliageInstanced);
-    this.scene.add(trunkInstanced);
-    this.trackDisposable(foliageInstanced);
-    this.trackDisposable(trunkInstanced);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < pineCount; i++) {
+      const item = placedPine[i] || { pos: new THREE.Vector3(9999, -999, 9999), scale: 1, rotY: 0 };
+      const gy = this.getGroundY(item.pos.x, item.pos.z);
+      dummy.position.set(item.pos.x, gy - 0.1, item.pos.z);
+      dummy.scale.set(item.scale, item.scale, item.scale);
+      dummy.rotation.set(0, item.rotY, 0);
+      dummy.updateMatrix();
+
+      pineFoliageInst.setMatrixAt(i, dummy.matrix);
+      pineTrunkInst.setMatrixAt(i, dummy.matrix);
+    }
+
+    for (let i = 0; i < oakCount; i++) {
+      const item = placedOak[i] || { pos: new THREE.Vector3(9999, -999, 9999), scale: 1, rotY: 0 };
+      const gy = this.getGroundY(item.pos.x, item.pos.z);
+      dummy.position.set(item.pos.x, gy - 0.1, item.pos.z);
+      dummy.scale.set(item.scale, item.scale, item.scale);
+      dummy.rotation.set(0, item.rotY, 0);
+      dummy.updateMatrix();
+
+      oakFoliageInst.setMatrixAt(i, dummy.matrix);
+      oakTrunkInst.setMatrixAt(i, dummy.matrix);
+    }
+
+    pineFoliageInst.instanceMatrix.needsUpdate = true;
+    pineTrunkInst.instanceMatrix.needsUpdate = true;
+    oakFoliageInst.instanceMatrix.needsUpdate = true;
+    oakTrunkInst.instanceMatrix.needsUpdate = true;
+
+    this.scene.add(pineFoliageInst);
+    this.scene.add(pineTrunkInst);
+    this.scene.add(oakFoliageInst);
+    this.scene.add(oakTrunkInst);
+
+    this.trackDisposable(pineFoliageInst);
+    this.trackDisposable(pineTrunkInst);
+    this.trackDisposable(oakFoliageInst);
+    this.trackDisposable(oakTrunkInst);
   }
 
-  /**
-   * Generates a majestic 360-degree panoramic ring of snowcapped alpine mountain peaks
-   * encircling the horizon at radius 540m to 720m (completely outside the 430m track perimeter).
-   * 100% rock-solid, stable, and never intersects or blocks the road!
-   */
   createHorizonMountainPanorama() {
     const mountainMat = new THREE.MeshStandardMaterial({
-      color: 0x888075, // Warm sunlit granite & limestone rock
-      roughness: 0.82,
-      metalness: 0.08,
-      flatShading: true,
+      color: 0x565046, // Sunlit granite & mountain shale
+      roughness: 0.88,
+      metalness: 0.06,
+      flatShading: false, // Smooth shading eliminates origami facet triangles
       side: THREE.DoubleSide,
     });
     this.trackDisposable({ material: mountainMat });
 
     const snowMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff, // Brilliant sparkling alpine snowcaps
-      roughness: 0.55,
+      color: 0xd8e4ee, // Soft alpine snowdust on upper ridges
+      roughness: 0.65,
       metalness: 0.04,
-      flatShading: true,
+      flatShading: false,
       side: THREE.DoubleSide,
     });
     this.trackDisposable({ material: snowMat });
 
-    const centerX = 65; // Track loop center
+    const centerX = 65;
     const centerZ = 0;
 
     const mVerts = [];
@@ -846,18 +1140,19 @@ export class CanyonTrack {
       const cosA = Math.cos(angle);
       const sinA = Math.sin(angle);
 
-      // Safe outer horizon radius: 540m to 720m (track is max 430m, so 110m+ clearance everywhere!)
-      const rBase = 540 + Math.sin(angle * 4) * 35 + Math.cos(angle * 7) * 25;
-      const rRidge = 610 + Math.sin(angle * 5 + 0.8) * 45 + Math.cos(angle * 8) * 30;
-      const rBack = 720 + Math.sin(angle * 4) * 40;
+      const rBase = 530 + Math.sin(angle * 3) * 35 + Math.cos(angle * 6) * 25;
+      const rRidge = 620 + Math.sin(angle * 4 + 0.8) * 45 + Math.cos(angle * 7) * 30;
+      const rBack = 750 + Math.sin(angle * 3) * 40;
 
-      // Majestic alpine peak elevations (height 75m to 135m)
-      const peakH = 80 + Math.sin(angle * 3 + 0.4) * 35 + Math.cos(angle * 6 + 1.2) * 20
-        + Math.abs(Math.sin(angle * 17 + 2.0)) * 22
-        + Math.sin(angle * 29 + 0.7) * 9
-        + Math.abs(Math.sin(angle * 41 + 1.3)) * 7;
-      const midH = peakH * 0.48;
-      const snowH = Math.max(60, peakH * 0.72);
+      const peakH = 82 +
+        Math.sin(angle * 3 + 0.5) * 30 +
+        Math.cos(angle * 5 + 1.2) * 22 +
+        Math.sin(angle * 8 + 2.1) * 14 +
+        Math.cos(angle * 14 + 0.9) * 8 +
+        Math.sin(angle * 22 + 1.7) * 4;
+
+      const midH = peakH * 0.46;
+      const snowH = Math.max(65, peakH * 0.74);
 
       const vi = p * 4;
       mVerts.push(centerX + cosA * rBase, -0.06, centerZ + sinA * rBase);
@@ -867,7 +1162,7 @@ export class CanyonTrack {
 
       const svi = p * 2;
       snowVerts.push(centerX + cosA * rRidge * 0.99, snowH, centerZ + sinA * rRidge * 0.99);
-      snowVerts.push(centerX + cosA * rRidge, peakH + 0.2, centerZ + sinA * rRidge);
+      snowVerts.push(centerX + cosA * rRidge, peakH + 0.15, centerZ + sinA * rRidge);
 
       if (p < numPeaks) {
         for (let r = 0; r < 3; r++) {
@@ -906,12 +1201,9 @@ export class CanyonTrack {
     this.trackDisposable(snowMesh);
   }
 
-  /**
-   * Instanced Roadside Boulders (1 single draw call for all rocks)
-   */
   createInstancedBoulders() {
     const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x8a7e72,
+      color: 0x6e655c,
       roughness: 0.88,
       metalness: 0.08,
       flatShading: true,
@@ -936,7 +1228,7 @@ export class CanyonTrack {
       const binormal = new THREE.Vector3().crossVectors(tangent, up).normalize();
 
       const side = (i % 2 === 0 ? 1 : -1);
-      const offsetDist = this.roadWidth / 2 + 3.2 + Math.random() * 4.0;
+      const offsetDist = this.roadWidth / 2 + 3.8 + Math.random() * 4.0;
       const rockPos = pt.clone().addScaledVector(binormal, side * offsetDist);
 
       const scaleX = 0.7 + Math.random() * 1.1;
@@ -957,8 +1249,9 @@ export class CanyonTrack {
   }
 
   createSunsetLighting() {
-    // 1. Main High-Noon Daytime Directional Sunlight
-    this.sunLight = new THREE.DirectionalLight(0xfffae8, 2.0);
+    this.scene.fog = new THREE.Fog(0xb8d4eb, 200, 750);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff6ea, 1.35);
     this.sunLight.position.set(160, 260, 180);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 2048;
@@ -969,27 +1262,22 @@ export class CanyonTrack {
     this.sunLight.shadow.camera.right = 60;
     this.sunLight.shadow.camera.top = 60;
     this.sunLight.shadow.camera.bottom = -60;
-    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.bias = -0.00015;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // 2. Rich Natural Daytime Sky & Ground Hemisphere Light
-    const hemiLight = new THREE.HemisphereLight(0x8ec7f8, 0x6e8855, 0.55);
+    const hemiLight = new THREE.HemisphereLight(0x8ac2f2, 0x3a4b30, 0.45);
     this.scene.add(hemiLight);
 
-    // 3. Ambient Sunlight Fill Light (Opposite side to banish all dark pitch shadows)
-    const fillLight = new THREE.DirectionalLight(0xbfdcfa, 0.6);
+    const fillLight = new THREE.DirectionalLight(0xb5d3f2, 0.35);
     fillLight.position.set(-180, 150, -160);
     this.scene.add(fillLight);
 
-    // 4. Subtle Base Ambient Light so no surface drops to 0 luminance
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.08);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.06);
     this.scene.add(ambientLight);
   }
 
-  /**
-   * Updates shadow camera position to follow player vehicle seamlessly across the 800m circuit
-   */
   updateShadows(playerPosition) {
     if (!this.sunLight || !playerPosition) return;
 
@@ -1002,17 +1290,16 @@ export class CanyonTrack {
   }
 
   createSunsetSky() {
-    // 1. Atmospheric Daytime Sky Dome with Rich Zenith-to-Horizon Blue Gradient
     const skyCanvas = document.createElement('canvas');
     skyCanvas.width = 512;
     skyCanvas.height = 512;
     const skyCtx = skyCanvas.getContext('2d');
 
     const grad = skyCtx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0.0, '#0c49a6'); // Deep zenith blue
-    grad.addColorStop(0.35, '#1e7cdb'); // Daylight royal blue
-    grad.addColorStop(0.70, '#53a8f4'); // Azure mid-sky
-    grad.addColorStop(1.0, '#cce6fd'); // Sunlit atmospheric horizon haze
+    grad.addColorStop(0.0, '#104494');
+    grad.addColorStop(0.35, '#307cd4');
+    grad.addColorStop(0.70, '#6aaeee');
+    grad.addColorStop(1.0, '#b8d4eb');
     skyCtx.fillStyle = grad;
     skyCtx.fillRect(0, 0, 512, 512);
 
@@ -1030,10 +1317,9 @@ export class CanyonTrack {
     this.scene.add(skyDome);
     this.trackDisposable(skyDome);
 
-    // 2. High-Noon Brilliant Sun Disc
-    const sunGeo = new THREE.SphereGeometry(24, 24, 24);
+    const sunGeo = new THREE.SphereGeometry(22, 24, 24);
     const sunMat = new THREE.MeshBasicMaterial({
-      color: 0xfffdf2,
+      color: 0xfffae8,
       fog: false,
     });
     const sunMesh = new THREE.Mesh(sunGeo, sunMat);
@@ -1041,12 +1327,11 @@ export class CanyonTrack {
     this.scene.add(sunMesh);
     this.trackDisposable(sunMesh);
 
-    // 3. Soft Atmospheric Sun Corona Flare
-    const coronaGeo = new THREE.RingGeometry(24, 75, 32);
+    const coronaGeo = new THREE.RingGeometry(22, 70, 32);
     const coronaMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.32,
       side: THREE.DoubleSide,
       fog: false,
     });
@@ -1056,7 +1341,6 @@ export class CanyonTrack {
     this.scene.add(coronaMesh);
     this.trackDisposable(coronaMesh);
 
-    // 4. Volumetric Low-Poly High-Altitude Clouds
     this.createDriftingClouds();
   }
 

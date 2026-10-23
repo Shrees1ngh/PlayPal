@@ -1,15 +1,22 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 
+// Setup shared GLTF loader with DRACO decoder (from client/public/draco/)
+const dracoLoader = new DRACOLoader();
+dracoLoader.setDecoderPath('/draco/');
 const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
+
 let cachedGltf = null;
 let pendingCallbacks = [];
 let isGltfLoading = false;
 
 /**
- * Shared GLTF loader to avoid redundant network requests across multiple vehicles
+ * Loads the realistic game-ready Ferrari 458 Italia GLB (Three.js official CC-BY asset)
+ * with graceful fallback to /models/car.glb if unavailable.
  */
-function loadCarGLB(onSuccess, onError) {
+function loadRealisticCarGLB(onSuccess, onError) {
   if (cachedGltf) {
     onSuccess(cachedGltf);
     return;
@@ -19,107 +26,51 @@ function loadCarGLB(onSuccess, onError) {
   if (isGltfLoading) return;
   isGltfLoading = true;
 
-  gltfLoader.load(
-    '/models/car.glb',
-    (gltf) => {
-      cachedGltf = gltf;
-      isGltfLoading = false;
-      const callbacks = pendingCallbacks;
-      pendingCallbacks = [];
-      callbacks.forEach((cb) => cb.onSuccess(gltf));
-    },
-    undefined,
-    (err) => {
-      isGltfLoading = false;
-      const callbacks = pendingCallbacks;
-      pendingCallbacks = [];
-      callbacks.forEach((cb) => {
-        if (cb.onError) cb.onError(err);
-      });
-    }
-  );
-}
+  const tryLoad = (modelPath, fallbackPath) => {
+    gltfLoader.load(
+      modelPath,
+      (gltf) => {
+        cachedGltf = gltf;
+        isGltfLoading = false;
+        const callbacks = pendingCallbacks;
+        pendingCallbacks = [];
+        callbacks.forEach((cb) => cb.onSuccess(gltf));
+      },
+      undefined,
+      (err) => {
+        if (fallbackPath) {
+          console.warn(`[VehicleModel] Primary model ${modelPath} failed, attempting ${fallbackPath}:`, err);
+          tryLoad(fallbackPath, null);
+        } else {
+          isGltfLoading = false;
+          const callbacks = pendingCallbacks;
+          pendingCallbacks = [];
+          callbacks.forEach((cb) => {
+            if (cb.onError) cb.onError(err);
+          });
+        }
+      }
+    );
+  };
 
-function isFrontLeftWheel(name) {
-  const n = (name || '').toLowerCase();
-  return (
-    /^(.*_)?wheel(_|\.)?(fl|front(_|\.)?l(eft)?|l(eft)?(_|\.)?front)(_.*)?$/i.test(n) ||
-    ((n.includes('wheel') || n.includes('tire')) && (n.includes('fl') || (n.includes('front') && n.includes('left'))))
-  );
-}
-
-function isFrontRightWheel(name) {
-  const n = (name || '').toLowerCase();
-  return (
-    /^(.*_)?wheel(_|\.)?(fr|front(_|\.)?r(ight)?|r(ight)?(_|\.)?front)(_.*)?$/i.test(n) ||
-    ((n.includes('wheel') || n.includes('tire')) && (n.includes('fr') || (n.includes('front') && n.includes('right'))))
-  );
-}
-
-function isRearLeftWheel(name) {
-  const n = (name || '').toLowerCase();
-  return (
-    /^(.*_)?wheel(_|\.)?(rl|bl|rear(_|\.)?l(eft)?|back(_|\.)?l(eft)?|l(eft)?(_|\.)?rear)(_.*)?$/i.test(n) ||
-    ((n.includes('wheel') || n.includes('tire')) &&
-      (n.includes('rl') || n.includes('bl') || ((n.includes('rear') || n.includes('back')) && n.includes('left'))))
-  );
-}
-
-function isRearRightWheel(name) {
-  const n = (name || '').toLowerCase();
-  return (
-    /^(.*_)?wheel(_|\.)?(rr|br|rear(_|\.)?r(ight)?|back(_|\.)?r(ight)?|r(ight)?(_|\.)?rear)(_.*)?$/i.test(n) ||
-    ((n.includes('wheel') || n.includes('tire')) &&
-      (n.includes('rr') || n.includes('br') || ((n.includes('rear') || n.includes('back')) && n.includes('right'))))
-  );
-}
-
-function isBodyPart(name, materialName) {
-  const n = (name + ' ' + (materialName || '')).toLowerCase();
-  // Ensure we don't treat glass, tires, chrome, lights as body paint
-  if (
-    n.includes('glass') ||
-    n.includes('window') ||
-    n.includes('tire') ||
-    n.includes('rubber') ||
-    n.includes('wheel') ||
-    n.includes('rim') ||
-    n.includes('interior') ||
-    n.includes('seat') ||
-    n.includes('steering') ||
-    n.includes('light') ||
-    n.includes('emissive') ||
-    n.includes('carbon')
-  ) {
-    return false;
-  }
-  return (
-    n.includes('body') ||
-    n.includes('paint') ||
-    n.includes('car_body') ||
-    n.includes('chassis') ||
-    n.includes('hood') ||
-    n.includes('roof') ||
-    n.includes('exterior')
-  );
+  tryLoad('/models/ferrari.glb', '/models/car.glb');
 }
 
 /**
- * Creates high-fidelity procedural wheel with alloy rims and brake caliper for fallback
+ * Creates a procedural fallback wheel in case of model load delay
  */
 function createProceduralWheel(geometries, materials, isFront = false) {
   const wheelGroup = new THREE.Group();
-  const radius = isFront ? 0.38 : 0.40;
-  const width = isFront ? 0.32 : 0.36;
+  const radius = isFront ? 0.36 : 0.36;
+  const width = isFront ? 0.30 : 0.34;
 
-  // Rubber Tire
   const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 24);
   tireGeo.rotateZ(Math.PI / 2);
   geometries.push(tireGeo);
   const tireMat = new THREE.MeshStandardMaterial({
     color: 0x14161a,
     roughness: 0.88,
-    metalness: 0.1,
+    metalness: 0.08,
   });
   materials.push(tireMat);
   const tireMesh = new THREE.Mesh(tireGeo, tireMat);
@@ -127,14 +78,13 @@ function createProceduralWheel(geometries, materials, isFront = false) {
   tireMesh.receiveShadow = true;
   wheelGroup.add(tireMesh);
 
-  // Alloy Rim
   const rimGeo = new THREE.CylinderGeometry(radius * 0.72, radius * 0.72, width * 1.02, 16);
   rimGeo.rotateZ(Math.PI / 2);
   geometries.push(rimGeo);
   const rimMat = new THREE.MeshStandardMaterial({
     color: 0xd8dde4,
     roughness: 0.22,
-    metalness: 0.85,
+    metalness: 0.88,
   });
   materials.push(rimMat);
   const rimMesh = new THREE.Mesh(rimGeo, rimMat);
@@ -144,24 +94,21 @@ function createProceduralWheel(geometries, materials, isFront = false) {
 }
 
 /**
- * Builds a sleek procedural sports car (Forza Horizon style wedge supercar)
- * Used as reliable fallback if GLB loading fails or while loading
+ * Creates procedural wedge fallback body while GLB loads
  */
 function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterials, primaryColor) {
   const fallbackGroup = new THREE.Group();
   fallbackGroup.name = 'ProceduralSportsCarFallback';
 
-  // Body Paint Material
   const paintMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(primaryColor),
-    metalness: 0.78,
-    roughness: 0.24,
+    metalness: 0.82,
+    roughness: 0.26,
     envMapIntensity: 1.2,
   });
   materials.push(paintMat);
   bodyPaintMaterials.push(paintMat);
 
-  // Dark Carbon Fiber / Trim
   const carbonMat = new THREE.MeshStandardMaterial({
     color: 0x181a1f,
     metalness: 0.3,
@@ -169,7 +116,6 @@ function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterial
   });
   materials.push(carbonMat);
 
-  // Tinted Windshield & Glass
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0x0a1018,
     metalness: 0.9,
@@ -179,22 +125,6 @@ function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterial
   });
   materials.push(glassMat);
 
-  // Headlights & Taillights
-  const headLightMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0xccf0ff,
-    emissiveIntensity: 1.5,
-    roughness: 0.2,
-  });
-  const tailLightMat = new THREE.MeshStandardMaterial({
-    color: 0xff0033,
-    emissive: 0xff0022,
-    emissiveIntensity: 1.8,
-    roughness: 0.2,
-  });
-  materials.push(headLightMat, tailLightMat);
-
-  // 1. Lower Main Chassis / Tub
   const tubGeo = new THREE.BoxGeometry(1.88, 0.44, 4.3);
   tubGeo.translate(0, 0.36, 0);
   geometries.push(tubGeo);
@@ -203,15 +133,6 @@ function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterial
   tubMesh.receiveShadow = true;
   fallbackGroup.add(tubMesh);
 
-  // 2. Sloped Front Hood & Nose Cone
-  const noseGeo = new THREE.BoxGeometry(1.82, 0.28, 1.4);
-  noseGeo.translate(0, 0.38, 1.6);
-  geometries.push(noseGeo);
-  const noseMesh = new THREE.Mesh(noseGeo, paintMat);
-  noseMesh.castShadow = true;
-  fallbackGroup.add(noseMesh);
-
-  // 3. Cabin & Cockpit Canopy
   const cabinGeo = new THREE.BoxGeometry(1.42, 0.46, 2.0);
   cabinGeo.translate(0, 0.72, -0.2);
   geometries.push(cabinGeo);
@@ -219,62 +140,13 @@ function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterial
   cabinMesh.castShadow = true;
   fallbackGroup.add(cabinMesh);
 
-  // 4. Roof Plate
-  const roofGeo = new THREE.BoxGeometry(1.36, 0.06, 1.4);
-  roofGeo.translate(0, 0.96, -0.2);
-  geometries.push(roofGeo);
-  const roofMesh = new THREE.Mesh(roofGeo, paintMat);
-  roofMesh.castShadow = true;
-  fallbackGroup.add(roofMesh);
-
-  // 5. Rear Aerodynamic Wing / Spoiler
-  const wingGeo = new THREE.BoxGeometry(1.86, 0.06, 0.42);
-  wingGeo.translate(0, 0.92, -2.0);
-  geometries.push(wingGeo);
-  const wingMesh = new THREE.Mesh(wingGeo, carbonMat);
-  wingMesh.castShadow = true;
-  fallbackGroup.add(wingMesh);
-
-  // Wing Struts
-  const strutLGeo = new THREE.BoxGeometry(0.06, 0.38, 0.16);
-  strutLGeo.translate(-0.55, 0.72, -1.95);
-  geometries.push(strutLGeo);
-  const strutL = new THREE.Mesh(strutLGeo, carbonMat);
-  const strutR = strutL.clone();
-  strutR.position.x = 1.1;
-  fallbackGroup.add(strutL, strutR);
-
-  // 6. Front Splitter
-  const splitterGeo = new THREE.BoxGeometry(1.92, 0.06, 0.6);
-  splitterGeo.translate(0, 0.14, 2.2);
-  geometries.push(splitterGeo);
-  const splitterMesh = new THREE.Mesh(splitterGeo, carbonMat);
-  splitterMesh.castShadow = true;
-  fallbackGroup.add(splitterMesh);
-
-  // 7. Headlight Blades
-  const headLGeo = new THREE.BoxGeometry(0.32, 0.08, 0.14);
-  headLGeo.translate(-0.65, 0.46, 2.15);
-  geometries.push(headLGeo);
-  const headL = new THREE.Mesh(headLGeo, headLightMat);
-  const headR = headL.clone();
-  headR.position.x = 1.3;
-  fallbackGroup.add(headL, headR);
-
-  // 8. Rear Full-width LED Lightbar
-  const tailGeo = new THREE.BoxGeometry(1.72, 0.06, 0.08);
-  tailGeo.translate(0, 0.52, -2.16);
-  geometries.push(tailGeo);
-  const tailMesh = new THREE.Mesh(tailGeo, tailLightMat);
-  fallbackGroup.add(tailMesh);
-
   root.add(fallbackGroup);
   return fallbackGroup;
 }
 
 /**
- * Creates a high-fidelity sports car loaded from GLTF (client/public/models/car.glb)
- * Returns object shape compatible with Vehicle.js & RivalVehicle.js:
+ * Creates high-fidelity sports car model (Ferrari 458 Italia)
+ * Compatible with Vehicle.js & RivalVehicle.js:
  * { root, frontLeftPivot, frontRightPivot, frontLeftWheel, frontRightWheel,
  *   rearLeftWheel, rearRightWheel, flameL, flameR, nitroFlameMaterial,
  *   underglowLight, setColor, materials, geometries }
@@ -295,24 +167,26 @@ export function createVehicleModel({
   let currentColor = primaryColor;
   const bodyPaintMaterials = [];
 
-  // Wheel placement coordinates (normalized sports car stance)
-  const WHEEL_X = 0.94;
-  const FRONT_Z = 1.35;
-  const REAR_Z = -1.35;
-  const WHEEL_Y = 0.38;
+  // Wheel placement coordinates matching Ferrari 458 Italia hub positions
+  // Wheelbase = 2.65m (front +1.155m, rear -1.495m), Track width = 1.67m (±0.835m)
+  const WHEEL_X_FRONT = 0.835;
+  const WHEEL_X_REAR = 0.820;
+  const FRONT_Z = 1.155;
+  const REAR_Z = -1.495;
+  const WHEEL_Y = 0.358;
 
-  // Steering Pivots (Y-axis rotation for steering)
+  // Steering Pivots (Y-axis rotation for front wheels)
   const frontLeftPivot = new THREE.Group();
   frontLeftPivot.name = 'FrontLeftPivot';
-  frontLeftPivot.position.set(-WHEEL_X, WHEEL_Y, FRONT_Z);
+  frontLeftPivot.position.set(-WHEEL_X_FRONT, WHEEL_Y, FRONT_Z);
   root.add(frontLeftPivot);
 
   const frontRightPivot = new THREE.Group();
   frontRightPivot.name = 'FrontRightPivot';
-  frontRightPivot.position.set(WHEEL_X, WHEEL_Y, FRONT_Z);
+  frontRightPivot.position.set(WHEEL_X_FRONT, WHEEL_Y, FRONT_Z);
   root.add(frontRightPivot);
 
-  // Wheel Objects (X-axis rotation for tire spin)
+  // Wheel Spin Containers (X-axis rotation for tire rotation)
   const frontLeftWheel = new THREE.Group();
   frontLeftWheel.name = 'FrontLeftWheel';
   frontLeftPivot.add(frontLeftWheel);
@@ -323,15 +197,15 @@ export function createVehicleModel({
 
   const rearLeftWheel = new THREE.Group();
   rearLeftWheel.name = 'RearLeftWheel';
-  rearLeftWheel.position.set(-WHEEL_X, WHEEL_Y, REAR_Z);
+  rearLeftWheel.position.set(-WHEEL_X_REAR, WHEEL_Y, REAR_Z);
   root.add(rearLeftWheel);
 
   const rearRightWheel = new THREE.Group();
   rearRightWheel.name = 'RearRightWheel';
-  rearRightWheel.position.set(WHEEL_X, WHEEL_Y, REAR_Z);
+  rearRightWheel.position.set(WHEEL_X_REAR, WHEEL_Y, REAR_Z);
   root.add(rearRightWheel);
 
-  // Populate procedural wheels initially so car is never wheel-less
+  // Initial procedural wheels while loading
   const pWheelFL = createProceduralWheel(geometries, materials, true);
   const pWheelFR = createProceduralWheel(geometries, materials, true);
   const pWheelRL = createProceduralWheel(geometries, materials, false);
@@ -342,40 +216,59 @@ export function createVehicleModel({
   rearLeftWheel.add(pWheelRL);
   rearRightWheel.add(pWheelRR);
 
-  // Build sleek procedural fallback body initially
+  // Mount procedural fallback initially
   const fallbackMesh = buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterials, currentColor);
 
-  // Nitro Exhaust Jet Flames
+  // Nitro Exhaust Jet Flames (Aligned with Ferrari twin center-exit exhaust)
   const nitroFlameMaterial = new THREE.MeshStandardMaterial({
     color: 0x00d4ff,
     emissive: 0x0088cc,
-    emissiveIntensity: 1.5,
-    roughness: 0.3,
+    emissiveIntensity: 1.8,
+    roughness: 0.25,
     transparent: true,
     opacity: 0.0,
     blending: THREE.AdditiveBlending,
   });
   materials.push(nitroFlameMaterial);
 
-  const flameGeo = new THREE.ConeGeometry(0.14, 0.85, 10);
+  const flameGeo = new THREE.ConeGeometry(0.12, 0.95, 12);
   flameGeo.rotateX(-Math.PI / 2);
-  flameGeo.translate(0, 0, -0.42);
+  flameGeo.translate(0, 0, -0.48);
   geometries.push(flameGeo);
 
   const flameL = new THREE.Mesh(flameGeo, nitroFlameMaterial);
-  flameL.position.set(-0.37, 0.28, -2.2);
+  flameL.position.set(-0.16, 0.34, -2.18);
   flameL.visible = false;
   const flameR = flameL.clone();
-  flameR.position.x = 0.37;
+  flameR.position.x = 0.16;
   flameR.visible = false;
   root.add(flameL);
   root.add(flameR);
 
-  // Ground Underglow - Soft subtle ambient ground wash
-  const underglowColor = isOpponent ? 0xffaa00 : 0x00f0ff;
-  const underglowLight = new THREE.PointLight(underglowColor, 0.45, 3.5, 2.0);
+  // Ground Underglow (Subtle in daytime)
+  const underglowColor = isOpponent ? 0xffaa00 : 0x00d4ff;
+  const underglowLight = new THREE.PointLight(underglowColor, 0.12, 3.2, 2.0);
   underglowLight.position.set(0, 0.14, 0);
   root.add(underglowLight);
+
+  // Soft Contact Ambient Occlusion Shadow Plane (Grounds the Ferrari firmly onto the road surface)
+  const aoTexture = new THREE.TextureLoader().load('/models/ferrari_ao.png');
+  const shadowGeo = new THREE.PlaneGeometry(0.655 * 4, 1.3 * 4);
+  geometries.push(shadowGeo);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: aoTexture,
+    blending: THREE.MultiplyBlending,
+    toneMapped: false,
+    transparent: true,
+    opacity: 0.88,
+    depthWrite: false,
+  });
+  materials.push(shadowMat);
+  const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.set(0, 0.015, -0.15); // Aligned with Ferrari wheelbase center
+  contactShadow.renderOrder = 2;
+  root.add(contactShadow);
 
   function applyColor(color) {
     currentColor = color;
@@ -386,126 +279,191 @@ export function createVehicleModel({
     });
   }
 
-  // Load GLB model from /models/car.glb
-  loadCarGLB(
+  // Load realistic sports car GLB
+  loadRealisticCarGLB(
     (gltf) => {
       try {
-        // Clone GLTF scene hierarchy for this vehicle instance
         const carScene = gltf.scene.clone(true);
 
-        const wheelMatches = {
-          fl: null,
-          fr: null,
-          rl: null,
-          rr: null,
-        };
+        // Automotive High-Gloss Clearcoat Lacquer Material (PBR MeshPhysicalMaterial)
+        // Calibrated envMapIntensity to prevent excessive specular glare and whiteout
+        const bodyMaterial = new THREE.MeshPhysicalMaterial({
+          color: new THREE.Color(currentColor),
+          metalness: 0.90,
+          roughness: 0.44,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04,
+          reflectivity: 0.85,
+          envMapIntensity: 0.72,
+        });
+        materials.push(bodyMaterial);
+        bodyPaintMaterials.push(bodyMaterial);
 
-        // Traverse scene to collect wheel nodes and body materials
+        // Machined Alloy Rim Material
+        const rimMaterial = new THREE.MeshStandardMaterial({
+          color: 0xd8dde4,
+          metalness: 0.92,
+          roughness: 0.28,
+          envMapIntensity: 0.75,
+        });
+        materials.push(rimMaterial);
+
+        // Tinted Automotive Glass Material
+        const glassMaterial = new THREE.MeshPhysicalMaterial({
+          color: 0x141820,
+          metalness: 0.12,
+          roughness: 0.04,
+          transmission: 0.72,
+          transparent: true,
+          opacity: 0.85,
+          ior: 1.5,
+          envMapIntensity: 0.85,
+        });
+        materials.push(glassMaterial);
+
+        // High-Grip Tire Rubber
+        const tireMaterial = new THREE.MeshStandardMaterial({
+          color: 0x18191c,
+          metalness: 0.05,
+          roughness: 0.90,
+        });
+        materials.push(tireMaterial);
+
+        // High-Performance Brembo Brake Calipers
+        const brakeMaterial = new THREE.MeshStandardMaterial({
+          color: isOpponent ? 0xe68a00 : 0xb30018,
+          metalness: 0.65,
+          roughness: 0.35,
+        });
+        materials.push(brakeMaterial);
+
+        // Sleek Matte Carbon & Dark Bodywork Trim
+        const trimMaterial = new THREE.MeshStandardMaterial({
+          color: 0x1a1c20,
+          metalness: 0.7,
+          roughness: 0.45,
+        });
+        materials.push(trimMaterial);
+
+        // Dark Interior Cockpit Material (Replaces unintended emissive lighting on cabin)
+        const interiorMaterial = new THREE.MeshStandardMaterial({
+          color: 0x141518,
+          metalness: 0.1,
+          roughness: 0.85,
+        });
+        materials.push(interiorMaterial);
+
+        // Dark Accents (grills, wipers, underbody diffusers, exhaust shrouds)
+        const darkAccentsMaterial = new THREE.MeshStandardMaterial({
+          color: 0x191a1d,
+          metalness: 0.3,
+          roughness: 0.72,
+        });
+        materials.push(darkAccentsMaterial);
+
+        // Crisp Projector Headlights & Translucent Taillights (Visible without washing out car)
+        const headLightMaterial = new THREE.MeshStandardMaterial({
+          color: 0xcfd6dc,
+          emissive: 0x252a30,
+          emissiveIntensity: 0.25,
+          roughness: 0.2,
+          metalness: 0.8,
+        });
+        const tailLightMaterial = new THREE.MeshStandardMaterial({
+          color: 0x880005,
+          emissive: 0x550003,
+          emissiveIntensity: 0.55,
+          roughness: 0.25,
+          metalness: 0.1,
+        });
+        materials.push(headLightMaterial, tailLightMaterial);
+
+        // Traverse scene and assign precise PBR automotive materials by exact component name
         carScene.traverse((child) => {
-          if (child.isMesh) {
-            child.castShadow = true;
-            child.receiveShadow = true;
-            if (child.geometry) geometries.push(child.geometry);
-
-            if (child.material) {
-              // Clone materials so each vehicle has independent materials
-              if (Array.isArray(child.material)) {
-                child.material = child.material.map((m) => m.clone());
-                child.material.forEach((m) => materials.push(m));
-              } else {
-                child.material = child.material.clone();
-                materials.push(child.material);
-              }
-            }
-          }
+          if (!child.isMesh) return;
+          child.castShadow = true;
+          child.receiveShadow = true;
+          if (child.geometry) geometries.push(child.geometry);
 
           const name = child.name || '';
-          const matName = (child.material && child.material.name) || '';
-
-          // Check for wheel nodes
-          if (!wheelMatches.fl && isFrontLeftWheel(name)) {
-            wheelMatches.fl = child;
-          } else if (!wheelMatches.fr && isFrontRightWheel(name)) {
-            wheelMatches.fr = child;
-          } else if (!wheelMatches.rl && isRearLeftWheel(name)) {
-            wheelMatches.rl = child;
-          } else if (!wheelMatches.rr && isRearRightWheel(name)) {
-            wheelMatches.rr = child;
-          }
-
-          // Check for body paint materials
-          if (isBodyPart(name, matName) && child.isMesh && child.material) {
-            const mat = Array.isArray(child.material) ? child.material[0] : child.material;
-            if (!bodyPaintMaterials.includes(mat)) {
-              bodyPaintMaterials.push(mat);
-            }
+          if (name === 'body') {
+            child.material = bodyMaterial;
+          } else if (name.startsWith('rim_') || name === 'wheel') {
+            child.material = rimMaterial;
+          } else if (name === 'trim') {
+            child.material = trimMaterial;
+          } else if (name === 'glass') {
+            child.material = glassMaterial;
+          } else if (name === 'lights_red' || name === 'steering_red_lights') {
+            child.material = tailLightMaterial;
+          } else if (name === 'lights' || name === 'leds') {
+            child.material = headLightMaterial;
+          } else if (name === 'brakes' || name === 'brake') {
+            child.material = brakeMaterial;
+          } else if (name === 'tire') {
+            child.material = tireMaterial;
+          } else if (name.includes('interior') || name === 'leather' || name === 'carpet' || name.includes('steering_')) {
+            child.material = interiorMaterial;
+          } else if (name === 'plastic_gray' || name === 'metal' || name === 'grills' || name === 'wipers' || name.includes('carbon') || name === 'blue' || name === 'yellow_trim' || name === 'centre') {
+            child.material = darkAccentsMaterial;
           }
         });
 
-        // Compute bounding box and normalize car scale & ground alignment
-        carScene.updateMatrixWorld(true);
-        const bbox = new THREE.Box3().setFromObject(carScene);
-        const size = bbox.getSize(new THREE.Vector3());
-        const center = bbox.getCenter(new THREE.Vector3());
+        // Ferrari 458 GLB hierarchy setup:
+        // Rotate 180 deg around Y so front of car faces PlayPal's forward direction (+Z)
+        const carBody = new THREE.Group();
+        carBody.name = 'RealisticCarBody';
+        carBody.rotation.y = Math.PI;
 
-        // Target length ~ 4.4 meters
-        let scaleFactor = 1.0;
-        if (size.z > 0.1) {
-          const targetLength = 4.4;
-          scaleFactor = targetLength / size.z;
-          carScene.scale.multiplyScalar(scaleFactor);
+        // Collect wheel groups before detaching
+        const wheelFL = carScene.getObjectByName('wheel_fl');
+        const wheelFR = carScene.getObjectByName('wheel_fr');
+        const wheelRL = carScene.getObjectByName('wheel_rl');
+        const wheelRR = carScene.getObjectByName('wheel_rr');
 
-          // Re-evaluate bounding box after scaling
-          carScene.updateMatrixWorld(true);
-          const scaledBbox = new THREE.Box3().setFromObject(carScene);
-          // Ground offset: align bottom of tires with y = 0
-          carScene.position.y = -scaledBbox.min.y;
-          carScene.position.z = -center.z * scaleFactor;
-          carScene.position.x = -center.x * scaleFactor;
-        }
+        // Main chassis/body node
+        const mainNode = carScene.getObjectByName('main') || carScene;
+        carBody.add(mainNode);
+        root.add(carBody);
 
-        // If GLB has genuine wheels, re-parent them safely preserving relative transforms
-        if (wheelMatches.fl || wheelMatches.fr || wheelMatches.rl || wheelMatches.rr) {
-          carScene.updateMatrixWorld(true);
+        // Wire wheels to steering pivots & spin containers
+        // Note: 180 deg Y rotation maps:
+        // Original wheel_fr (-Z, +X) -> Front Left in PlayPal (+Z, -X)
+        // Original wheel_fl (-Z, -X) -> Front Right in PlayPal (+Z, +X)
+        // Original wheel_rr (+Z, +X) -> Rear Left in PlayPal (-Z, -X)
+        // Original wheel_rl (+Z, -X) -> Rear Right in PlayPal (-Z, +X)
+        const mountWheel = (sourceWheel, targetContainer) => {
+          if (!sourceWheel) return;
+          targetContainer.clear(); // Remove temporary procedural wheel
+          sourceWheel.position.set(0, 0, 0);
+          sourceWheel.rotation.set(0, 0, 0);
+          targetContainer.add(sourceWheel);
+        };
 
-          const reparentWheel = (wheelMesh, wheelContainer) => {
-            if (!wheelMesh) return;
-            wheelContainer.clear();
-            wheelMesh.position.set(0, 0, 0);
-            wheelMesh.scale.multiplyScalar(scaleFactor);
-            wheelContainer.add(wheelMesh);
-          };
+        if (wheelFR) mountWheel(wheelFR, frontLeftWheel);
+        if (wheelFL) mountWheel(wheelFL, frontRightWheel);
+        if (wheelRR) mountWheel(wheelRR, rearLeftWheel);
+        if (wheelRL) mountWheel(wheelRL, rearRightWheel);
 
-          if (wheelMatches.fl) reparentWheel(wheelMatches.fl, frontLeftWheel);
-          if (wheelMatches.fr) reparentWheel(wheelMatches.fr, frontRightWheel);
-          if (wheelMatches.rl) reparentWheel(wheelMatches.rl, rearLeftWheel);
-          if (wheelMatches.rr) reparentWheel(wheelMatches.rr, rearRightWheel);
-        }
-
-        // If explicit body paint materials were found, apply color
-        if (bodyPaintMaterials.length > 0) {
-          applyColor(currentColor);
-        }
-
-        // Remove fallback body and replace with loaded GLB car
+        // Remove temporary procedural fallback
         if (fallbackMesh && fallbackMesh.parent) {
           fallbackMesh.parent.remove(fallbackMesh);
         }
-        root.add(carScene);
+
+        applyColor(currentColor);
 
         if (typeof onLoaded === 'function') {
           onLoaded();
         }
       } catch (err) {
-        console.warn('[VehicleModel] Error applying GLB hierarchy, using fallback:', err);
+        console.warn('[VehicleModel] Error initializing realistic car GLB:', err);
         if (typeof onLoaded === 'function') {
           onLoaded();
         }
       }
     },
     (err) => {
-      console.warn('[VehicleModel] Error loading car GLB, using fallback sports car:', err);
-      // Procedural fallback is already mounted and painted
+      console.warn('[VehicleModel] Fallback to procedural sports car:', err);
       if (typeof onLoaded === 'function') {
         onLoaded();
       }

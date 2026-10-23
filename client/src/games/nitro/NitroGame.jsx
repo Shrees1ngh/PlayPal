@@ -267,6 +267,7 @@ export default function NitroGame({
       {/* 3D WebGL Viewport Container */}
       <div
         ref={containerRef}
+        onClick={() => engineRef.current?.engineAudio?.unlock()}
         style={{
           width: '100%',
           height: '100%',

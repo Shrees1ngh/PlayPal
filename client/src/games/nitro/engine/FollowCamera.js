@@ -93,6 +93,13 @@ export class FollowCamera {
       desiredY = carPos.y + dynamicHeight;
       desiredZ = carPos.z - forwardZ * dynamicDist + rightZ * driftSway;
 
+      // High-speed micro-vibration & drift shake (subtle speed sensation without vertigo)
+      if (Math.abs(speed) > 28 || vehicle.isDrifting) {
+        const shake = (Math.max(0, Math.abs(speed) - 28) * 0.0012) + (vehicle.isDrifting ? 0.016 : 0);
+        desiredX += (Math.random() - 0.5) * shake;
+        desiredY += (Math.random() - 0.5) * shake;
+      }
+
       targetX = carPos.x + forwardX * this.lookAheadDistance;
       targetY = carPos.y + 0.85;
       targetZ = carPos.z + forwardZ * this.lookAheadDistance;
