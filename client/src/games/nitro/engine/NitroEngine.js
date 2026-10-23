@@ -104,7 +104,7 @@ export class NitroEngine {
     onPauseToggle,
     onError,
     onLoaded,
-    playerColor = '#9a6bb2',
+    playerColor = '#FF0055',
     isOwner = true,
   }) {
     this.container = container;
@@ -487,10 +487,13 @@ export class NitroEngine {
     const existingMap = new Map();
     remainingVehicles.forEach((v) => existingMap.set(v.id, v));
 
+    // Canonical PlayPal player color palette matching server PLAYER_CONFIGS
+    const NITRO_ROSTER_PALETTE = ['#FF0055', '#00F0FF', '#00FF66', '#FFE600', '#B5179E', '#FF7700'];
+
     // 2. Build updated vehicles list in the exact order of 'list'
     const updatedVehicles = [];
     list.forEach((p, idx) => {
-      const pColor = p.color || (idx === 1 ? '#00F0FF' : idx === 2 ? '#ff3366' : idx === 3 ? '#ffd700' : '#9a6bb2');
+      const pColor = p.color || (idx === 0 ? this.playerColor : NITRO_ROSTER_PALETTE[idx % NITRO_ROSTER_PALETTE.length]);
       const pIndex = p.playerIndex || (idx + 1);
       const pName = p.name || `Player ${idx + 1}`;
       const pAvatar = p.avatar || '🏎️';
@@ -669,6 +672,7 @@ export class NitroEngine {
         return {
           id: e.id,
           playerIndex: e.playerIndex,
+          color: e.color || this.playerColor,
           x: e.vehicle.position.x,
           y: e.vehicle.position.y,
           z: e.vehicle.position.z,
@@ -1402,6 +1406,14 @@ export class NitroEngine {
               const rvPrev = (sA && sA.vehicles)
                 ? sA.vehicles.find((e) => e.id === rvNext.id || e.playerIndex === rvNext.playerIndex) || rvNext
                 : rvNext;
+
+              // Synchronize car color across remote displays
+              if (rvNext.color && localEntry.color !== rvNext.color) {
+                localEntry.color = rvNext.color;
+                if (localEntry.vehicle && typeof localEntry.vehicle.setColor === 'function') {
+                  localEntry.vehicle.setColor(rvNext.color);
+                }
+              }
 
               // 1. Position interpolation
               const interpX = rvPrev.x + (rvNext.x - rvPrev.x) * alpha;

@@ -9,7 +9,7 @@ import { createTrackTelemetryCache } from './CanyonTrack';
  * and progressive throttle/braking dynamics.
  */
 export class Vehicle {
-  constructor(scene, color = '#9a6bb2', particleSystem = null, skidmarkSystem = null, onLoaded = null) {
+  constructor(scene, color = '#FF0055', particleSystem = null, skidmarkSystem = null, onLoaded = null) {
     this.scene = scene;
     this.particleSystem = particleSystem;
     this.skidmarkSystem = skidmarkSystem;
@@ -161,7 +161,7 @@ export class Vehicle {
 
     // 3. Process Steering (Speed-dependent responsiveness for straight-line stability)
     const speedRatio = Math.min(1.0, Math.abs(this.speed) / this.MAX_SPEED);
-    const dynamicSteerLimit = this.MAX_STEER * THREE.MathUtils.lerp(1.0, 0.72, speedRatio);
+    const dynamicSteerLimit = this.MAX_STEER / (1.0 + 1.25 * speedRatio);
     // Invert sign so positive steer input (+X: right arrow, right stick, tilt right) steers the vehicle to the right
     const targetSteer = -input.steer * dynamicSteerLimit;
     const steerLerp = 1 - Math.pow(1 - 0.28, dt * 60);
@@ -170,7 +170,7 @@ export class Vehicle {
     // 4. Drift Mechanics Detection & Handling
     const isDriftInput = Boolean(input.drift);
     const isHighSpeed = Math.abs(this.speed) >= this.DRIFT_THRESHOLD_SPEED;
-    const isHardTurn = Math.abs(this.steeringAngle) > 0.15;
+    const isHardTurn = Math.abs(this.steeringAngle) > 0.12;
     const isInitiatingDrift = isDriftInput || (input.brake > 0.1 && isHardTurn);
 
     // Initiate drift on dedicated DRIFT button/space or hard brake turn
@@ -180,13 +180,17 @@ export class Vehicle {
       this.isDrifting = false;
     }
 
-    // Yaw Turn Rate (Speed-dependent, boosted during drift)
-    if (Math.abs(this.speed) > 0.2) {
-      const speedNorm = Math.min(1.0, Math.abs(this.speed) / 16.0);
-      const direction = Math.sign(this.speed);
-      const driftTurnMultiplier = this.isDrifting ? 1.32 : 1.0;
-      const yawDelta = this.steeringAngle * this.TURN_RATE * speedNorm * direction * driftTurnMultiplier * dt;
-      this.heading += yawDelta;
+    // Yaw Turn Rate with Kinematic Ackermann at low speeds and Tire Grip Limit at high speeds
+    const absSpeed = Math.abs(this.speed);
+    if (absSpeed > 0.25) {
+      // Kinematic Ackermann formula: omega = (v / L) * tan(delta), wheelbase L = 2.65m
+      const kinematicYaw = (this.speed / 2.65) * Math.tan(this.steeringAngle);
+      // Realistic lateral tire grip limit (13.5 m/s² lateral acceleration ceiling)
+      const maxGripYaw = 13.5 / Math.max(2.5, absSpeed);
+      // Agile drift yaw multiplier during drift
+      const driftBoost = this.isDrifting ? 1.45 : 1.0;
+      const clampedYaw = Math.max(-maxGripYaw * driftBoost, Math.min(maxGripYaw * driftBoost, kinematicYaw));
+      this.heading += clampedYaw * dt;
     } else if (effectiveThrottle > 0 || Math.abs(input.steer) > 0.04) {
       // Responsive stationary / creeping steering response (starting grid or standstill preview)
       const pivotRate = effectiveThrottle > 0 ? 1.25 : 0.55;
@@ -201,22 +205,25 @@ export class Vehicle {
     const rightZ = -Math.sin(this.heading);
 
     if (this.isDrifting) {
-      // Controlled lateral slide builds up in the opposite direction of the steer
-      const targetLateral = -this.steeringAngle * this.speed * 0.44;
-      const slideLerp = 1 - Math.pow(1 - 0.14, dt * 60);
+      // True centrifugal lateral slide: sliding outward relative to the turn direction
+      // When counter-steering, the driver controls the slip angle without violent snap
+      const targetLateral = this.steeringAngle * Math.abs(this.speed) * 0.45;
+      const slideLerp = 1 - Math.pow(1 - 0.12, dt * 60);
       this.lateralVelocity += (targetLateral - this.lateralVelocity) * slideLerp;
-      // Do not bleed forward speed too quickly during drift if throttle is applied
+
+      // Controlled speed scrubbing during sustained drift
       if (input.throttle > 0 && input.brake === 0) {
-        this.speed = Math.max(8.0, this.speed - 2.8 * dt);
+        this.speed = Math.max(9.0, this.speed - 2.2 * dt);
       }
       // Accumulate drift points
       this.driftScore += Math.abs(this.lateralVelocity) * 12.0 * dt * this.driftMultiplier;
       this.driftMultiplier = Math.min(4.0, this.driftMultiplier + 0.15 * dt);
       this.driftComboTimer = 1.8;
     } else {
-      // Rapid lateral grip recovery so the car doesn't slide when driving normally
-      this.lateralVelocity *= Math.pow(0.70, dt * 60);
-      if (Math.abs(this.lateralVelocity) < 0.04) this.lateralVelocity = 0;
+      // Progressive lateral grip recovery so the car doesn't slide when driving normally
+      const gripRecovery = 1 - Math.pow(1 - 0.32, dt * 60);
+      this.lateralVelocity += (0 - this.lateralVelocity) * gripRecovery;
+      if (Math.abs(this.lateralVelocity) < 0.02) this.lateralVelocity = 0;
 
       // Drift combo cooldown timer
       if (this.driftComboTimer > 0) {
@@ -274,7 +281,8 @@ export class Vehicle {
 
     // 7. Visual Transformations on 3D Model
     this.model.root.position.copy(this.position);
-    this.model.root.rotation.y = this.heading;
+    // Apply yaw only on root in 'YXZ' Euler order so the contact shadow stays firmly flat on the tarmac
+    this.model.root.rotation.set(0, this.heading, 0, 'YXZ');
 
     // Steer front wheel pivots
     this.model.frontLeftPivot.rotation.y = this.steeringAngle;
@@ -287,16 +295,20 @@ export class Vehicle {
     this.model.rearLeftWheel.rotation.x += wheelRotDelta;
     this.model.rearRightWheel.rotation.x += wheelRotDelta;
 
-    // Dynamic chassis body roll & pitch
-    const targetRoll = (-this.steeringAngle - (this.lateralVelocity / 20.0)) * 0.15;
-    const targetPitch = (effectiveThrottle - input.brake) * (this.isNitroActive ? 0.06 : 0.03);
+    // Dynamic chassis body roll & pitch applied strictly to chassisGroup
+    const targetRoll = (-this.steeringAngle - (this.lateralVelocity / 24.0)) * 0.14;
+    const targetPitch = (effectiveThrottle - input.brake) * (this.isNitroActive ? 0.05 : 0.025);
 
     const chassisLerp = 1 - Math.pow(1 - 0.18, dt * 60);
     this.chassisRoll += (targetRoll - this.chassisRoll) * chassisLerp;
     this.chassisPitch += (targetPitch - this.chassisPitch) * chassisLerp;
 
-    this.model.root.rotation.z = this.chassisRoll;
-    this.model.root.rotation.x = this.chassisPitch;
+    if (this.model.chassisGroup) {
+      this.model.chassisGroup.rotation.set(this.chassisPitch, 0, this.chassisRoll, 'YXZ');
+    } else {
+      this.model.root.rotation.z = this.chassisRoll;
+      this.model.root.rotation.x = this.chassisPitch;
+    }
 
     // 8. Visual Nitro Flames & Particle Effects
     const showFlames = this.isNitroActive;

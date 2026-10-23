@@ -44,7 +44,19 @@ export default function NitroGame({
   }, [players]);
 
   const primaryPlayer = connectedPlayers[0] || (players?.[0]?.connected !== false ? players?.[0] : null);
-  const playerColor = primaryPlayer?.color || '#9a6bb2';
+  const playerColor = useMemo(() => {
+    if (primaryPlayer?.color) {
+      try {
+        localStorage.setItem('playpal_nitro_player_color', primaryPlayer.color);
+      } catch {}
+      return primaryPlayer.color;
+    }
+    try {
+      const saved = localStorage.getItem('playpal_nitro_player_color');
+      if (saved) return saved;
+    } catch {}
+    return '#FF0055';
+  }, [primaryPlayer?.color]);
 
   // Keyboard controls for development / desktop host
   useEffect(() => {

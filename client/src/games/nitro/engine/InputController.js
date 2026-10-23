@@ -41,11 +41,24 @@ export class InputController {
       if (typeof this.onPauseToggle === 'function') {
         this.onPauseToggle();
       }
+      return;
     }
+
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') this.keys.up = true;
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') this.keys.down = true;
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.keys.left = true;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') this.keys.right = true;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyN') this.keys.nitro = true;
+    if (e.code === 'Space' || e.code === 'KeyB') this.keys.drift = true;
   }
 
   handleKeyUp(e) {
-    // Pure controller driven - keyboard driving keys removed
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') this.keys.up = false;
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') this.keys.down = false;
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.keys.left = false;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') this.keys.right = false;
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyN') this.keys.nitro = false;
+    if (e.code === 'Space' || e.code === 'KeyB') this.keys.drift = false;
   }
 
   getOrCreateMobile(playerKey) {
@@ -173,12 +186,27 @@ export class InputController {
       }
     }
 
+    // Merge keyboard driving inputs if active for solo test drives or desktop testing
+    const kbThrottle = this.keys.up ? 1.0 : 0.0;
+    const kbBrake = this.keys.down ? 1.0 : 0.0;
+    const kbSteer = (this.keys.right ? 1.0 : 0.0) - (this.keys.left ? 1.0 : 0.0);
+    const kbNitro = Boolean(this.keys.nitro);
+    const kbDrift = Boolean(this.keys.drift);
+
+    const useKeyboard = allowSoloFallback && (kbThrottle > 0 || kbBrake > 0 || kbSteer !== 0 || kbNitro || kbDrift);
+
+    const throttleVal = useKeyboard ? Math.max(m.throttle, kbThrottle) : m.throttle;
+    const brakeVal = useKeyboard ? Math.max(m.brake, kbBrake) : m.brake;
+    const steerVal = useKeyboard && kbSteer !== 0 ? kbSteer : m.steer;
+    const nitroVal = useKeyboard ? (m.nitro || kbNitro) : m.nitro;
+    const driftVal = useKeyboard ? (m.drift || kbDrift) : m.drift;
+
     return {
-      throttle: Math.max(0, Math.min(1, m.throttle)),
-      brake: Math.max(0, Math.min(1, m.brake)),
-      steer: Math.max(-1, Math.min(1, m.steer)),
-      nitro: Boolean(m.nitro),
-      drift: Boolean(m.drift),
+      throttle: Math.max(0, Math.min(1, throttleVal)),
+      brake: Math.max(0, Math.min(1, brakeVal)),
+      steer: Math.max(-1, Math.min(1, steerVal)),
+      nitro: Boolean(nitroVal),
+      drift: Boolean(driftVal),
     };
   }
 

@@ -144,15 +144,81 @@ function buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterial
   return fallbackGroup;
 }
 
+let sharedContactShadowTexture = null;
+
+function getCarContactShadowTexture() {
+  if (sharedContactShadowTexture) return sharedContactShadowTexture;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+
+  ctx.clearRect(0, 0, 512, 512);
+
+  // 1. Broad chassis ground ambient occlusion (elliptical gradient under vehicle center)
+  // Scaled to fit Ferrari 1.94m width x 4.53m length
+  const chassisGrad = ctx.createRadialGradient(256, 256, 35, 256, 256, 230);
+  chassisGrad.addColorStop(0.0, 'rgba(10, 12, 16, 0.72)');
+  chassisGrad.addColorStop(0.35, 'rgba(10, 12, 16, 0.48)');
+  chassisGrad.addColorStop(0.70, 'rgba(10, 12, 16, 0.20)');
+  chassisGrad.addColorStop(0.92, 'rgba(10, 12, 16, 0.04)');
+  chassisGrad.addColorStop(1.0, 'rgba(10, 12, 16, 0.0)');
+
+  ctx.save();
+  ctx.translate(256, 256);
+  ctx.scale(0.82, 1.0);
+  ctx.beginPath();
+  ctx.arc(0, 0, 230, 0, Math.PI * 2);
+  ctx.fillStyle = chassisGrad;
+  ctx.fill();
+  ctx.restore();
+
+  // 2. High-density contact patches under the 4 tire footprints
+  // Note: Three.js PlaneGeometry with rotateX(-PI/2) maps bottom of texture (ty = 512) to +Z (Front)
+  // and top of texture (ty = 0) to -Z (Rear).
+  // Ferrari wheelbase (+1.155m front, -1.495m rear, center -0.17m):
+  // Front tires (+1.325m from shadow center): ty = 386.5
+  // Rear tires (-1.325m from shadow center): ty = 125.5
+  const tireCoords = [
+    [78, 386.5],   // Front Left
+    [434, 386.5],  // Front Right
+    [78, 125.5],   // Rear Left
+    [434, 125.5],  // Rear Right
+  ];
+
+  tireCoords.forEach(([tx, ty]) => {
+    const tireGrad = ctx.createRadialGradient(tx, ty, 6, tx, ty, 44);
+    tireGrad.addColorStop(0.0, 'rgba(6, 8, 10, 0.88)');
+    tireGrad.addColorStop(0.40, 'rgba(8, 10, 12, 0.60)');
+    tireGrad.addColorStop(0.75, 'rgba(10, 12, 16, 0.16)');
+    tireGrad.addColorStop(1.0, 'rgba(10, 12, 16, 0.0)');
+
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.scale(0.70, 1.0);
+    ctx.beginPath();
+    ctx.arc(0, 0, 44, 0, Math.PI * 2);
+    ctx.fillStyle = tireGrad;
+    ctx.fill();
+    ctx.restore();
+  });
+
+  sharedContactShadowTexture = new THREE.CanvasTexture(canvas);
+  sharedContactShadowTexture.wrapS = THREE.ClampToEdgeWrapping;
+  sharedContactShadowTexture.wrapT = THREE.ClampToEdgeWrapping;
+  return sharedContactShadowTexture;
+}
+
 /**
  * Creates high-fidelity sports car model (Ferrari 458 Italia)
  * Compatible with Vehicle.js & RivalVehicle.js:
- * { root, frontLeftPivot, frontRightPivot, frontLeftWheel, frontRightWheel,
+ * { root, chassisGroup, frontLeftPivot, frontRightPivot, frontLeftWheel, frontRightWheel,
  *   rearLeftWheel, rearRightWheel, flameL, flameR, nitroFlameMaterial,
  *   underglowLight, setColor, materials, geometries }
  */
 export function createVehicleModel({
-  primaryColor = '#9a6bb2',
+  primaryColor = '#FF0055',
   stripeColor1 = '#f5f5f7',
   stripeColor2 = '#ff6b2b',
   isOpponent = false,
@@ -160,6 +226,11 @@ export function createVehicleModel({
 } = {}) {
   const root = new THREE.Group();
   root.name = isOpponent ? 'OpponentVehicleRoot' : 'PlayerVehicleRoot';
+
+  // chassisGroup isolates body pitch and roll movements from the ground contact shadow plane
+  const chassisGroup = new THREE.Group();
+  chassisGroup.name = 'ChassisGroup';
+  root.add(chassisGroup);
 
   const materials = [];
   const geometries = [];
@@ -216,8 +287,8 @@ export function createVehicleModel({
   rearLeftWheel.add(pWheelRL);
   rearRightWheel.add(pWheelRR);
 
-  // Mount procedural fallback initially
-  const fallbackMesh = buildProceduralSportsCar(root, geometries, materials, bodyPaintMaterials, currentColor);
+  // Mount procedural fallback into chassisGroup initially
+  const fallbackMesh = buildProceduralSportsCar(chassisGroup, geometries, materials, bodyPaintMaterials, currentColor);
 
   // Nitro Exhaust Jet Flames (Aligned with Ferrari twin center-exit exhaust)
   const nitroFlameMaterial = new THREE.MeshStandardMaterial({
@@ -242,32 +313,36 @@ export function createVehicleModel({
   const flameR = flameL.clone();
   flameR.position.x = 0.16;
   flameR.visible = false;
-  root.add(flameL);
-  root.add(flameR);
+  chassisGroup.add(flameL);
+  chassisGroup.add(flameR);
 
-  // Ground Underglow (Subtle in daytime)
+  // Ground Underglow (Subtle in daytime, strictly directed downward onto tarmac)
   const underglowColor = isOpponent ? 0xffaa00 : 0x00d4ff;
-  const underglowLight = new THREE.PointLight(underglowColor, 0.12, 3.2, 2.0);
-  underglowLight.position.set(0, 0.14, 0);
+  const underglowLight = new THREE.PointLight(underglowColor, 0.10, 2.2, 2.5);
+  underglowLight.position.set(0, 0.04, 0);
   root.add(underglowLight);
 
-  // Soft Contact Ambient Occlusion Shadow Plane (Grounds the Ferrari firmly onto the road surface)
-  const aoTexture = new THREE.TextureLoader().load('/models/ferrari_ao.png');
-  const shadowGeo = new THREE.PlaneGeometry(0.655 * 4, 1.3 * 4);
+  // Believable Soft Contact Shadow Plane under Chassis and Tires
+  // Centered at z = -0.17 (exact midpoint of Ferrari wheelbase) and y = 0.026 (safe from Z-fighting with y = 0.020 road)
+  // Attached to root (yaw only), completely isolated from chassis pitch and roll
+  const shadowTex = getCarContactShadowTexture();
+  const shadowGeo = new THREE.PlaneGeometry(2.4, 5.2);
   geometries.push(shadowGeo);
   const shadowMat = new THREE.MeshBasicMaterial({
-    map: aoTexture,
-    blending: THREE.MultiplyBlending,
-    toneMapped: false,
+    map: shadowTex,
     transparent: true,
-    opacity: 0.88,
+    opacity: 0.82,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false,
   });
   materials.push(shadowMat);
   const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
   contactShadow.rotation.x = -Math.PI / 2;
-  contactShadow.position.set(0, 0.015, -0.15); // Aligned with Ferrari wheelbase center
-  contactShadow.renderOrder = 2;
+  contactShadow.position.set(0, 0.026, -0.17); // Aligned with wheel contact plane and wheelbase midpoint
+  contactShadow.renderOrder = 3;
   root.add(contactShadow);
 
   function applyColor(color) {
@@ -286,15 +361,16 @@ export function createVehicleModel({
         const carScene = gltf.scene.clone(true);
 
         // Automotive High-Gloss Clearcoat Lacquer Material (PBR MeshPhysicalMaterial)
-        // Calibrated envMapIntensity to prevent excessive specular glare and whiteout
+        // Realistic dielectric basecoat (metalness 0.10) with protective lacquer clearcoat
+        // Eliminates rear deck specular blowout caused by false 90% metalness
         const bodyMaterial = new THREE.MeshPhysicalMaterial({
           color: new THREE.Color(currentColor),
-          metalness: 0.90,
-          roughness: 0.44,
-          clearcoat: 1.0,
-          clearcoatRoughness: 0.04,
-          reflectivity: 0.85,
-          envMapIntensity: 0.72,
+          metalness: 0.10,
+          roughness: 0.34,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.06,
+          reflectivity: 0.50,
+          envMapIntensity: 0.40,
         });
         materials.push(bodyMaterial);
         bodyPaintMaterials.push(bodyMaterial);
@@ -302,22 +378,22 @@ export function createVehicleModel({
         // Machined Alloy Rim Material
         const rimMaterial = new THREE.MeshStandardMaterial({
           color: 0xd8dde4,
-          metalness: 0.92,
-          roughness: 0.28,
-          envMapIntensity: 0.75,
+          metalness: 0.90,
+          roughness: 0.30,
+          envMapIntensity: 0.60,
         });
         materials.push(rimMaterial);
 
-        // Tinted Automotive Glass Material
+        // Tinted Automotive Glass Material (Windshield & Rear Engine Deck Glass)
+        // Clean alpha-blended smoke tint without transmission blowout
         const glassMaterial = new THREE.MeshPhysicalMaterial({
-          color: 0x141820,
-          metalness: 0.12,
-          roughness: 0.04,
-          transmission: 0.72,
+          color: 0x111620,
+          metalness: 0.08,
+          roughness: 0.08,
           transparent: true,
-          opacity: 0.85,
-          ior: 1.5,
-          envMapIntensity: 0.85,
+          opacity: 0.68,
+          reflectivity: 0.50,
+          envMapIntensity: 0.35,
         });
         materials.push(glassMaterial);
 
@@ -340,8 +416,8 @@ export function createVehicleModel({
         // Sleek Matte Carbon & Dark Bodywork Trim
         const trimMaterial = new THREE.MeshStandardMaterial({
           color: 0x1a1c20,
-          metalness: 0.7,
-          roughness: 0.45,
+          metalness: 0.6,
+          roughness: 0.50,
         });
         materials.push(trimMaterial);
 
@@ -360,6 +436,15 @@ export function createVehicleModel({
           roughness: 0.72,
         });
         materials.push(darkAccentsMaterial);
+
+        // Machined Engine Block & Rear Deck Mechanicals (prevents unmapped bright white chrome under rear glass)
+        const chromeMaterial = new THREE.MeshStandardMaterial({
+          color: 0x2a2d34,
+          metalness: 0.82,
+          roughness: 0.38,
+          envMapIntensity: 0.40,
+        });
+        materials.push(chromeMaterial);
 
         // Crisp Projector Headlights & Translucent Taillights (Visible without washing out car)
         const headLightMaterial = new THREE.MeshStandardMaterial({
@@ -394,6 +479,8 @@ export function createVehicleModel({
             child.material = trimMaterial;
           } else if (name === 'glass') {
             child.material = glassMaterial;
+          } else if (name === 'chrome' || name === 'nuts') {
+            child.material = chromeMaterial;
           } else if (name === 'lights_red' || name === 'steering_red_lights') {
             child.material = tailLightMaterial;
           } else if (name === 'lights' || name === 'leds') {
@@ -424,7 +511,7 @@ export function createVehicleModel({
         // Main chassis/body node
         const mainNode = carScene.getObjectByName('main') || carScene;
         carBody.add(mainNode);
-        root.add(carBody);
+        chassisGroup.add(carBody);
 
         // Wire wheels to steering pivots & spin containers
         // Note: 180 deg Y rotation maps:
@@ -472,6 +559,7 @@ export function createVehicleModel({
 
   return {
     root,
+    chassisGroup,
     frontLeftPivot,
     frontRightPivot,
     frontLeftWheel,

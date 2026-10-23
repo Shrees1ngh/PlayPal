@@ -135,7 +135,7 @@ export class RivalVehicle {
 
     // Apply to 3D model
     this.model.root.position.copy(this.position);
-    this.model.root.rotation.y = this.heading;
+    this.model.root.rotation.set(0, this.heading, 0, 'YXZ');
 
     // Steer wheels
     this.model.frontLeftPivot.rotation.y = this.steeringAngle;
@@ -148,8 +148,12 @@ export class RivalVehicle {
     this.model.rearLeftWheel.rotation.x += wheelRotDelta;
     this.model.rearRightWheel.rotation.x += wheelRotDelta;
 
-    // Slight chassis roll into turn
-    this.model.root.rotation.z = -this.steeringAngle * 0.12;
+    // Slight chassis roll into turn applied to chassisGroup
+    if (this.model.chassisGroup) {
+      this.model.chassisGroup.rotation.set(0, 0, -this.steeringAngle * 0.12, 'YXZ');
+    } else {
+      this.model.root.rotation.z = -this.steeringAngle * 0.12;
+    }
 
     // Emit drift smoke and skidmarks from rival car
     if (this.isDrifting && dt > 0) {
